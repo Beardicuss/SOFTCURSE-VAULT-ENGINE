@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -351,6 +352,50 @@ namespace SoftcurseVaultCleaner
         // Cleanup methods
         private async Task CleanRecycleBinAsync(CancellationToken cancellationToken)
         {
+            var failures = new List<string>();
+            foreach (var drive in DriveInfo.GetDrives().Where(d =>
+                d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var before = QueryBin(drive.Name);
+                    LogStatus($"RECYCLE BIN {drive.Name} before: {before.Items} items, {before.Bytes} bytes");
+                    if (before.Items == 0 && before.Bytes == 0) continue;
+                    var error = await EmptyDriveBinAsync(drive.Name[0], cancellationToken);
+                    var after = QueryBin(drive.Name);
+                    LogStatus($"RECYCLE BIN {drive.Name} after: {after.Items} items, {after.Bytes} bytes. {error}");
+                    if (after.Items != 0 || after.Bytes != 0)
+                        failures.Add($"{drive.Name} still contains {after.Items} items. {error}");
+                }
+                catch (IOException ex) { failures.Add($"{drive.Name} {ex.Message}"); }
+            }
+            if (failures.Count > 0) throw new IOException(string.Join(" | ", failures));
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BinInfo
+        {
+            public int Size;
+            public long Bytes;
+            public long Items;
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHQueryRecycleBinW(string root, ref BinInfo info);
+
+        private static BinInfo QueryBin(string root)
+        {
+            var info = new BinInfo { Size = Marshal.SizeOf<BinInfo>() };
+            int result = SHQueryRecycleBinW(root, ref info);
+            if (result < 0) throw new IOException($"Recycle Bin query failed (0x{result:X8}).");
+            return info;
+        }
+
+        private static async Task<string> EmptyDriveBinAsync(char letter, CancellationToken cancellationToken)
+        {
+            if (!char.IsAsciiLetter(letter)) throw new IOException("Invalid drive letter.");
             string powerShell = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -358,7 +403,7 @@ namespace SoftcurseVaultCleaner
             {
                 FileName = powerShell,
                 Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden " +
-                            "-Command \"try { Clear-RecycleBin -Force -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\"",
+                            "-Command \"try { Clear-RecycleBin -DriveLetter " + letter + " -Force -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\"",
                 UseShellExecute = false,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
@@ -375,9 +420,7 @@ namespace SoftcurseVaultCleaner
                 throw;
             }
             string detail = (await errorOutput).Trim();
-            if (process.ExitCode != 0)
-                throw new IOException($"Emptying the Recycle Bin was incomplete (exit code {process.ExitCode}). {detail}");
-            LogStatus("RECYCLE BIN: Emptied successfully");
+            return process.ExitCode == 0 ? string.Empty : $"Windows returned exit code {process.ExitCode}. {detail}";
         }
 
         private void CleanTempFolders()
