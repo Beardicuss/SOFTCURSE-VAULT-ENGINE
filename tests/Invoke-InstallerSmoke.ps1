@@ -41,6 +41,33 @@ try {
     if (!$gui.HasExited) { $gui.Kill(); $gui.WaitForExit() }
     Remove-Item Env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER
 }
+# Run a non-elevated probe under two independent local Windows profiles.
+$probeRoot = Join-Path $env:PUBLIC ('VaultProbe-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $probeRoot | Out-Null
+$probeScript = Join-Path $probeRoot 'probe.ps1'
+@"
+`$ErrorActionPreference = 'Stop'
+`$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (([Security.Principal.WindowsPrincipal]`$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 10 }
+`$profileRoot = [Environment]::GetFolderPath('UserProfile')
+if ((Split-Path `$profileRoot -Leaf) -ne `$env:USERNAME) { exit 11 }
+`$info = New-Object Diagnostics.ProcessStartInfo
+`$info.FileName = '$app'
+`$info.UseShellExecute = `$false
+try { [Diagnostics.Process]::Start(`$info) | Out-Null; exit 12 }
+catch { if (`$_.Exception.GetBaseException().NativeErrorCode -ne 740) { exit 13 } }
+exit 0
+"@ | Set-Content -LiteralPath $probeScript
+foreach ($name in 'VaultTestUser1','VaultTestUser2') {
+    $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA!7') -AsPlainText -Force
+    New-LocalUser -Name $name -Password $secret | Out-Null
+    try {
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name -ErrorAction SilentlyContinue
+        $credential = [pscredential]::new(".\$name", $secret)
+        $probe = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $probeRoot -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$probeScript`"" -Wait -PassThru
+        if ($probe.ExitCode -ne 0) { throw "Standard-user elevation check failed ($($probe.ExitCode))" }
+    } finally { Remove-LocalUser -Name $name }
+}
 $uninstall = Start-Process (Join-Path $destination 'unins000.exe') -ArgumentList $silent -Wait -PassThru
 if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
 if (Test-Path -LiteralPath $destination) { throw 'Install directory remained after uninstall' }
