@@ -13,6 +13,14 @@ namespace SoftcurseVaultCleaner
     {
         private const string HelperFileName = "Softcurse.PrivilegedMaintenanceHelper.exe";
 
+        internal static PrivilegedMaintenanceResult DescribeExitCode(int code) => code switch
+        {
+            0 => new(true, false, "Windows component cleanup completed."),
+            unchecked((int)0x800F0806) => new(false, false,
+                "Windows has pending servicing operations (DISM 0x800F0806). Retry component cleanup after they finish."),
+            _ => new(false, false, $"The maintenance helper exited with code {code} (0x{code:X8}).")
+        };
+
         public async Task<PrivilegedMaintenanceResult> RunComponentCleanupAsync(CancellationToken token = default)
         {
             string helperPath = Path.Combine(AppContext.BaseDirectory, HelperFileName);
@@ -36,9 +44,7 @@ namespace SoftcurseVaultCleaner
 
                 process.Start();
                 await process.WaitForExitAsync(token);
-                return process.ExitCode == 0
-                    ? new(true, false, "Windows component cleanup completed.")
-                    : new(false, false, $"The maintenance helper exited with code {process.ExitCode}.");
+                return DescribeExitCode(process.ExitCode);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {

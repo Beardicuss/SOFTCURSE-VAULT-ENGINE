@@ -50,6 +50,9 @@ void Assert(bool condition, string testName, string? detail = null)
     Console.Error.WriteLine($"FAIL {testName}{(detail == null ? string.Empty : $": {detail}")}");
 }
 
+var pendingServicing = PrivilegedMaintenanceService.DescribeExitCode(-2146498554);
+Assert(!pendingServicing.Succeeded && pendingServicing.Message.Contains("pending servicing operations"),
+    "explains the pending DISM operation reported by Windows");
 var failedBin = new CleanerService
 {
     EmptyRecycleBinOverride = _ => Task.FromException(new IOException("exit code 1"))

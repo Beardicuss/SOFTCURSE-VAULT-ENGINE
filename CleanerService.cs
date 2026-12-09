@@ -498,9 +498,9 @@ namespace SoftcurseVaultCleaner
         private async Task RunDISMCleanupAsync()
         {
             PrivilegedMaintenanceResult result = await _privilegedMaintenance.RunComponentCleanupAsync();
-            LogStatus(result.Message);
             if (!result.Succeeded && !result.Cancelled)
                 throw new InvalidOperationException(result.Message);
+            LogStatus(result.Message);
         }
 
         private void CleanDriverCachesTask()
