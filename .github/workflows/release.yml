@@ -42,6 +42,7 @@ jobs:
           dotnet restore "Win11 Auto-Clean.csproj" --locked-mode -r win-x64
           dotnet publish "Win11 Auto-Clean.csproj" -c Release -r win-x64 --self-contained true --no-restore -p:DebugType=None -p:DebugSymbols=false -o artifacts/ci-package
           ./scripts/Test-PackageContents.ps1 -Path artifacts/ci-package
+          ./tests/Test-PackageRejection.ps1
       - name: Audit vulnerable dependencies
         shell: pwsh
         run: |

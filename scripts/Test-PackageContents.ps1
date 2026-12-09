@@ -31,8 +31,10 @@ $forbiddenNames = @(
     'license.dat', 'settings.json', 'security_best_practices_report.md',
     'security_best_practices_reaudit_2026-08-29.md'
 )
-$forbiddenExtensions = @('.pdb', '.user', '.suo', '.log', '.tmp', '.dmp')
+$forbiddenExtensions = @('.pdb', '.user', '.suo', '.log', '.tmp', '.dmp',
+    '.db', '.db3', '.sqlite', '.sqlite3', '.ldb', '.db-wal', '.db-shm', '.sqlite-wal', '.sqlite-shm')
 $forbidden = Get-ChildItem -LiteralPath $root -Recurse -Force | Where-Object {
+    ($_.PSIsContainer -and $_.Name -in 'EBWebView', 'IndexedDB', 'Local Storage', 'Session Storage') -or
     $_.Name -in $forbiddenNames -or $_.Extension -in $forbiddenExtensions -or
     $_.FullName -match '(?i)WebView2[\\/]EBWebView|User Data[\\/]Default'
 }
