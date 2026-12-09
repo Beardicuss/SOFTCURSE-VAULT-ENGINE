@@ -593,7 +593,7 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                         <TextBlock Text="DISK TO ANALYZE:" Foreground="#CCCCCC" FontFamily="Consolas"
                                    FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
-                        <ComboBox ItemsSource="{Binding AvailableDrives}"
+                        <ComboBox IsEnabled="{Binding IsNotScanning}" ItemsSource="{Binding AvailableDrives}"
                                   SelectedItem="{Binding SelectedDrive, Mode=TwoWay}"
                                   Style="{StaticResource TechComboBox}" Width="90" Margin="10,0,6,0"
                                   ToolTip="Choose which local disk the Deep Scan analyzes."/>
@@ -856,7 +856,7 @@
                         <Button Content="🔄 Rescan" Style="{StaticResource TechButton}" FontSize="10" Padding="8,3" Margin="0,0,8,0"
                                 Command="{Binding RescanLargeCommand}"/>
                         <TextBlock Text="Drive: " Foreground="#888" FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"/>
-                        <ComboBox ItemsSource="{Binding AvailableDrives}"
+                        <ComboBox IsEnabled="{Binding IsNotScanning}" ItemsSource="{Binding AvailableDrives}"
                                   SelectedItem="{Binding SelectedDrive, Mode=TwoWay}"
                                   Style="{StaticResource TechComboBox}"
                                   Width="70" Margin="4,0,12,0"/>

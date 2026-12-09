@@ -37,7 +37,7 @@ namespace SoftcurseVaultCleaner
         private string _junkFilter  = "All";
         private string _dupRoot;
         private string _minFileSizeLabel = "100 MB";
-        private string _selectedDrive    = "C:\\";
+        private string _selectedDrive    = Path.GetPathRoot(Environment.SystemDirectory);
 
         // Selected size counters (live, updates as user checks boxes)
         private string _junkSelectedStr  = "0 B selected";
@@ -98,7 +98,14 @@ namespace SoftcurseVaultCleaner
             get => _selectedDrive;
             set
             {
-                _selectedDrive = value;
+                if (IsScanning || string.IsNullOrWhiteSpace(value)) return;
+                if (!string.Equals(_selectedDrive, value, StringComparison.OrdinalIgnoreCase))
+                {
+                    ClearAll();
+                    Progress = 0;
+                    Status = $"Ready to scan {value}";
+                    _selectedDrive = value;
+                }
                 RaisePC(nameof(SelectedDrive));
                 RaisePC(nameof(OverviewTitle));
                 RefreshDriveInfo();
@@ -639,6 +646,8 @@ namespace SoftcurseVaultCleaner
 
         private void ClearAll()
         {
+            SafeTotalStr = ReviewTotalStr = LargeCountStr = ProgCountStr = "-";
+            Suggestions = string.Empty;
             TopFolders.Clear(); JunkItems.Clear(); JunkFiltered.Clear();
             LargeFiles.Clear(); Programs.Clear(); DupeRows.Clear(); SuggestionItems.Clear();
             JunkSelectedStr  = "0 B selected";
@@ -651,7 +660,7 @@ namespace SoftcurseVaultCleaner
         {
             try
             {
-                string drive = string.IsNullOrEmpty(_selectedDrive) ? "C:\\" : _selectedDrive;
+                string drive = _selectedDrive;
                 var d = new System.IO.DriveInfo(drive);
                 double free  = d.AvailableFreeSpace / 1073741824.0;
                 double total = d.TotalSize          / 1073741824.0;
