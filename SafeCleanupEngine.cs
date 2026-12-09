@@ -132,7 +132,7 @@ namespace SoftcurseVaultCleaner
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())),
                 IsActualReparsePoint,
                 DeleteFileRecoverably,
-                DeleteDirectoryContentsRecoverably,
+                null,
                 IsRunningAsAdministrator)
         {
         }
@@ -449,7 +449,9 @@ namespace SoftcurseVaultCleaner
             }
         }
 
-        private static long DeleteDirectoryContentsRecoverably(
+        internal Action<int, int>? BatchProgress { get; set; }
+
+        private long DeleteDirectoryContentsRecoverably(
             string directory,
             CancellationToken cancellationToken)
         {
@@ -465,6 +467,7 @@ namespace SoftcurseVaultCleaner
             for (int offset = 0; offset < files.Count; offset += BatchSize)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BatchProgress?.Invoke(offset, files.Count);
                 List<string> batch = files.Skip(offset).Take(BatchSize)
                     .Where(File.Exists)
                     .ToList();
@@ -511,6 +514,7 @@ namespace SoftcurseVaultCleaner
                 }
             }
 
+            if (files.Count > BatchSize) BatchProgress?.Invoke(files.Count, files.Count);
             foreach (string childDirectory in directories
                 .OrderByDescending(path => path.Count(character => character == Path.DirectorySeparatorChar)))
             {

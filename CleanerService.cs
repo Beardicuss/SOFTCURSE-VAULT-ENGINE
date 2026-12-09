@@ -260,7 +260,16 @@ namespace SoftcurseVaultCleaner
                         if (ShouldStop()) break;
                         UpdateStatus($"Cleaning {++index}/{_approvedPlan.Targets.Count} — {target.DisplayName}");
                         var timer = Stopwatch.StartNew();
-                        var result = await _cleanupEngine.ExecuteAsync(new[] { target }, token);
+                        long lastUpdate = -500;
+                        _cleanupEngine.BatchProgress = (processed, total) =>
+                        {
+                            if (total <= 64 || (processed < total && timer.ElapsedMilliseconds - lastUpdate < 500)) return;
+                            lastUpdate = timer.ElapsedMilliseconds;
+                            UpdateStatus($"{target.DisplayName}: {processed:N0}/{total:N0} files processed");
+                        };
+                        CleanupExecutionResult result;
+                        try { result = await _cleanupEngine.ExecuteAsync(new[] { target }, token); }
+                        finally { _cleanupEngine.BatchProgress = null; }
                         if (result.WasCancelled) break;
                         var item = result.Items.Single();
                         if (timer.ElapsedMilliseconds >= 500)
