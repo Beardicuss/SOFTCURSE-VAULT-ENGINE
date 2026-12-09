@@ -24,7 +24,8 @@ namespace SoftcurseVaultCleaner
         // ── Services ────────────────────────────────────────────────────
         public AppSettings Settings => AppSettings.Instance;
         // ── Update state ────────────────────────────────────────────────
-        private string _updateStatus = "";
+        public bool SupportsInAppUpdates => UpdateTrust.IsConfigured;
+        private string _updateStatus = UpdateTrust.IsConfigured ? "" : "Get installer updates from the project's GitHub Releases page.";
         private bool _updateAvailable;
         private UpdateService.UpdateInfo _latestUpdate;
 
@@ -119,7 +120,7 @@ namespace SoftcurseVaultCleaner
             DiskSpace = GetDiskFreeSpace();
 
             // Check for updates on startup (fire-and-forget)
-            if (Settings.CheckUpdatesOnStartup)
+            if (SupportsInAppUpdates && Settings.CheckUpdatesOnStartup)
                 _ = CheckForUpdatesAsync();
 
             // Setup elapsed time timer

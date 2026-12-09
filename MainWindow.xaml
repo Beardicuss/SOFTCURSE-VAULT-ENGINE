@@ -1344,7 +1344,7 @@
             <Border Background="#050505" BorderBrush="#333" BorderThickness="1" Padding="20" Margin="0,0,0,15">
                 <StackPanel>
                     <TextBlock Text="GENERAL" FontFamily="Consolas" FontSize="13" FontWeight="Bold" Foreground="#00FFFF" Margin="0,0,0,12"/>
-                    <CheckBox Content="Check for updates on startup" 
+                    <CheckBox Content="Check for updates on startup" Visibility="{Binding SupportsInAppUpdates, Converter={StaticResource BoolToVisibility}}" 
                               Style="{StaticResource TechCheckBox}" Margin="0,4"
                               IsChecked="{Binding Settings.CheckUpdatesOnStartup}"/>
                     <CheckBox Content="Start minimized"
@@ -1404,7 +1404,7 @@
                     <StackPanel Orientation="Horizontal">
                         <Button Content="🔄 Check for Updates" Style="{StaticResource TechButton}" 
                                 Padding="12,6" Margin="0,0,8,0"
-                                Command="{Binding CheckForUpdatesCommand}"/>
+                                Visibility="{Binding SupportsInAppUpdates, Converter={StaticResource BoolToVisibility}}" Command="{Binding CheckForUpdatesCommand}"/>
                         <Button Content="⬇ Download Verified Update" Style="{StaticResource TechButton}"
                                 Padding="12,6" Background="#001a10" BorderBrush="#4ade80" Foreground="#4ade80"
                                 Command="{Binding DownloadUpdateCommand}"
