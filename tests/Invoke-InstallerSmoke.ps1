@@ -14,6 +14,10 @@ while (!(Get-ChildItem -LiteralPath $destination -Filter '*.dll' -ErrorAction Si
 taskkill.exe /PID $partial.Id /T /F | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not interrupt installer tree' }
 $partial.WaitForExit()
+$interruptedFiles = @{}
+Get-ChildItem -LiteralPath $destination -File -Recurse -Force | ForEach-Object {
+    $interruptedFiles[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName).Hash
+}
 $setup = Start-Process $package.FullName -ArgumentList "$silent /DIR=`"$destination`"" -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Installation failed with code $($setup.ExitCode)" }
 foreach ($name in 'Win11 Auto-Clean.exe','Softcurse.PrivilegedMaintenanceHelper.exe','unins000.exe') {
@@ -81,8 +85,20 @@ $log = Join-Path $env:RUNNER_TEMP 'vault-uninstall.log'
 $uninstall = Start-Process $uninstaller -ArgumentList "$silent /LOG=`"$log`"" -Wait -PassThru
 if (Test-Path $log) { Get-Content $log -Tail 15 }
 if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
-# An interrupted Inno extraction may leave its first uninstaller stub.
+if (Test-Path -LiteralPath $registration.PSPath) { throw 'Uninstall registration remained' }
 if (Test-Path -LiteralPath $destination) {
-    Get-ChildItem -LiteralPath $destination -Recurse | Select-Object -First 10 FullName
-    throw 'Install directory remained after uninstall'
+    foreach ($file in Get-ChildItem -LiteralPath $destination -File -Force -Recurse) {
+        Write-Host "Residual file $($file.Name) ($($file.Length) bytes)"
+        if ($file.Name -notmatch '^unins[0-9]{3}\.(exe|dat)$' -or
+            $interruptedFiles[$file.FullName] -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+            throw "Unexpected file after uninstall: $($file.FullName)"
+        }
+        Write-Warning "Interrupted setup left its original unregistered stub: $($file.Name)"
+    }
 }
+# A fresh installation must also remove the directory completely.
+$clean = Join-Path $env:RUNNER_TEMP ('VaultClean-' + [guid]::NewGuid())
+$setup = Start-Process $package.FullName -ArgumentList "$silent /DIR=`"$clean`"" -Wait -PassThru
+if ($setup.ExitCode -ne 0) { throw 'Fresh installation failed' }
+$remove = Start-Process (Join-Path $clean 'unins000.exe') -ArgumentList $silent -Wait -PassThru
+if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $clean)) { throw 'Fresh uninstall incomplete' }
