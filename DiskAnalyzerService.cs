@@ -142,20 +142,20 @@ namespace SoftcurseVaultCleaner
         public async Task<DiskAnalysisResult> RunFullScanAsync(
             long minFileSizeBytes, string rootDrive,
             Action<string> statusCb,
-            Action<int> progressCb, CancellationToken token = default)
+            Action<int> progressCb, CancellationToken token = default, Action<FolderSizeResult> onFolder = null)
         {
             if (string.IsNullOrWhiteSpace(rootDrive)) throw new ArgumentException("Select an available drive.");
             return await Task.Run(() =>
-                RunScan(minFileSizeBytes, rootDrive, statusCb, progressCb, token), token);
+                RunScan(minFileSizeBytes, rootDrive, statusCb, progressCb, token, onFolder), token);
         }
 
         private DiskAnalysisResult RunScan(long minFileSize, string rootDrive,
-            Action<string> Status, Action<int> Progress, CancellationToken token)
+            Action<string> Status, Action<int> Progress, CancellationToken token, Action<FolderSizeResult> onFolder)
         {
             var result = new DiskAnalysisResult();
 
             Status($"Phase 1/4 — Mapping top-level {rootDrive} folders…"); Progress(5);
-            result.TopFolders = ScanTopFolders(rootDrive, Status, token);
+            result.TopFolders = ScanTopFolders(rootDrive, Status, token, Progress, onFolder);
             Progress(20);
             if (token.IsCancellationRequested) return result;
 
@@ -328,7 +328,7 @@ namespace SoftcurseVaultCleaner
 
         // ── SCAN HELPERS ─────────────────────────────────────────────────────
 
-        internal List<FolderSizeResult> ScanTopFolders(string rootDrive, Action<string> Status, CancellationToken token)
+        internal List<FolderSizeResult> ScanTopFolders(string rootDrive, Action<string> Status, CancellationToken token, Action<int> progress = null, Action<FolderSizeResult> onFolder = null)
         {
             var results = new List<FolderSizeResult>();
             long driveTotal = 1;
@@ -354,14 +354,17 @@ namespace SoftcurseVaultCleaner
                 {
                     if (token.IsCancellationRequested) break;
                     string name = System.IO.Path.GetFileName(entry);
-                    Status($"Phase 1/4 — Sizing {rootDrive}{name}…");
-                    long sz = MeasureOverview(entry, token, out int skipped);
+                    Status($"Sizing {entry}");
+                    long sz = MeasureOverview(entry, token, out int skipped, (files, bytes) =>
+                        Status($"Sizing {name} | {files:N0} files | {SizeFormatter.Format(bytes)}"));
                     notes.TryGetValue(name, out string note);
                     results.Add(new FolderSizeResult
                     {
                         Name = name, FullPath = entry, Size = sz,
                         PctStr = $"{sz / (double)driveTotal * 100:F1}%", Note = skipped > 0 ? $"Partial: {skipped} inaccessible or linked entries" : note ?? ""
                     });
+                    onFolder?.Invoke(results[^1]);
+                    progress?.Invoke(5 + 15 * results.Count / entries.Count);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Status(ex.Message); }
@@ -380,11 +383,14 @@ namespace SoftcurseVaultCleaner
                 try
                 {
                     if (!SafeCleanupEngine.IsPlainPath(path, true)) return;
-                    foreach (var file in Directory.EnumerateFiles(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
-                        try { long sz = new FileInfo(file).Length; if (sz >= minSize)
+                    foreach (var info in new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        try { string file = info.FullName; long sz = info.Length; if (sz >= minSize)
                             results.Add(new LargeFileResult
                             { Path = file, Size = sz, Ext = System.IO.Path.GetExtension(file).ToLower(),
                               Folder = System.IO.Path.GetDirectoryName(file) }); } catch { }
+                    }
                     foreach (var dir in Directory.EnumerateDirectories(path))
                     {
                         if (token.IsCancellationRequested) return;
@@ -428,35 +434,54 @@ namespace SoftcurseVaultCleaner
             return results;
         }
 
-        internal static long MeasureOverview(string path, CancellationToken token, out int skipped)
+        internal static long MeasureOverview(string path, CancellationToken token, out int skipped,
+            Action<long, long> report = null)
         {
             skipped = 0;
+            token.ThrowIfCancellationRequested();
+            if (File.Exists(path))
+            {
+                try
+                {
+                    if (SafeCleanupEngine.IsPlainPath(path, false)) return new FileInfo(path).Length;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                skipped++;
+                return 0;
+            }
+            if (!SafeCleanupEngine.IsPlainPath(path, true)) { skipped++; return 0; }
             long size = 0;
-            var pending = new Stack<string>();
-            pending.Push(path);
-            while (pending.TryPop(out string current))
+            long files = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(path));
+            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, BufferSize = 65536 };
+            while (pending.TryPop(out var directory))
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    if (File.Exists(current))
+                    // Recheck the directory before descent. Child metadata comes from the enumeration.
+                    if ((File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0)
                     {
-                        if (SafeCleanupEngine.IsPlainPath(current, false)) size += new FileInfo(current).Length;
-                        else skipped++;
+                        skipped++;
                         continue;
                     }
-                    if (!SafeCleanupEngine.IsPlainPath(current, true)) { skipped++; continue; }
-                    foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                    foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
                     {
                         token.ThrowIfCancellationRequested();
-                        try
+                        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) skipped++;
+                        else if (entry is DirectoryInfo child) pending.Push(child);
+                        else if (entry is FileInfo file)
                         {
-                            var attributes = File.GetAttributes(entry);
-                            if ((attributes & FileAttributes.ReparsePoint) != 0) skipped++;
-                            else if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
-                            else size += new FileInfo(entry).Length;
+                            size += file.Length;
+                            files++;
                         }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }
+                        if (report != null && clock.ElapsedMilliseconds >= 500)
+                        {
+                            report(files, size);
+                            clock.Restart();
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }

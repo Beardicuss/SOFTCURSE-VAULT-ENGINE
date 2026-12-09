@@ -114,7 +114,7 @@ namespace SoftcurseVaultCleaner
         private string _folder;
         private string _extension = "";
         public string OverviewTitle => _folder ?? SelectedDrive;
-        public IEnumerable<FolderSizeResult> Tiles => TopFolders.Where(x => x.Size > 0).Take(20);
+        public IEnumerable<FolderSizeResult> Tiles => TopFolders.Where(x => x.Size > 0).OrderByDescending(x => x.Size).Take(20);
         public string DriveOverview { get; private set; }
         public ICommand BrowseCommand { get; }
         public ICommand ParentCommand { get; }
@@ -280,12 +280,17 @@ namespace SoftcurseVaultCleaner
                     SelectedDrive,
                     msg => Dispatch(() => Status = msg),
                     pct => Dispatch(() => Progress = pct),
-                    _cts.Token);
+                    _cts.Token, row => Dispatch(() =>
+                    {
+                        TopFolders.Add(row);
+                        RaisePC(nameof(Tiles));
+                    }));
 
                 _cts.Token.ThrowIfCancellationRequested();
                 Dispatch(() =>
                 {
-                    foreach (var r in result.TopFolders)  TopFolders.Add(r);
+                    TopFolders.Clear();
+                    foreach (var r in result.TopFolders) TopFolders.Add(r);
                     RaisePC(nameof(Tiles));
                     foreach (var r in result.JunkTargets)
                     {

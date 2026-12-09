@@ -148,6 +148,14 @@ try
 }
 finally { SafeCleanupEngine.Filter = new CleanupFilter("", 0); }
 
+Assert(DiskAnalyzerService.MeasureOverview(canonicalDirectory, CancellationToken.None, out int missed) == 48 && missed == 0,
+    "overview counts nested file lengths from enumeration");
+try
+{
+    DiskAnalyzerService.MeasureOverview(canonicalDirectory, new CancellationToken(true), out _);
+    Assert(false, "overview observes cancellation");
+}
+catch (OperationCanceledException) { Assert(true, "overview observes cancellation"); }
 var isolatedEngine = new SafeCleanupEngine(
     Array.Empty<string>(), fixtureRoot, _ => false,
     path => new FileInfo(path).Length,
