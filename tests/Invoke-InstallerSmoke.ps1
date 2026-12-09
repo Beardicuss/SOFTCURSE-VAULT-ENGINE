@@ -89,11 +89,11 @@ if (Test-Path -LiteralPath $registration.PSPath) { throw 'Uninstall registration
 if (Test-Path -LiteralPath $destination) {
     foreach ($file in Get-ChildItem -LiteralPath $destination -File -Force -Recurse) {
         Write-Host "Residual file $($file.Name) ($($file.Length) bytes)"
-        if ($file.Name -notmatch '^unins[0-9]{3}\.(exe|dat)$' -or
+        if ($file.Name -notmatch '^(unins[0-9]{3}\.(exe|dat)|is-[A-Z0-9]+\.tmp)$' -or
             $interruptedFiles[$file.FullName] -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
             throw "Unexpected file after uninstall: $($file.FullName)"
         }
-        Write-Warning "Interrupted setup left its original unregistered stub: $($file.Name)"
+        Write-Warning "Interrupted setup left its original extraction file: $($file.Name)"
     }
 }
 # A fresh installation must also remove the directory completely.
