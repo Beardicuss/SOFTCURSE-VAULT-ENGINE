@@ -50,7 +50,9 @@ $probeScript = Join-Path $probeRoot 'probe.ps1'
 `$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (([Security.Principal.WindowsPrincipal]`$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 10 }
 `$profileRoot = [Environment]::GetFolderPath('UserProfile')
-if ((Split-Path `$profileRoot -Leaf) -ne `$env:USERNAME) { exit 11 }
+if ((`$identity.Name.Split('\')[-1]) -ne `$args[0]) { exit 11 }
+`$registered = (Get-ItemProperty ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + `$identity.User.Value)).ProfileImagePath
+if (!`$registered -or `$profileRoot -ne `$registered) { exit 14 }
 `$info = New-Object Diagnostics.ProcessStartInfo
 `$info.FileName = '$app'
 `$info.UseShellExecute = `$false
@@ -64,7 +66,7 @@ foreach ($name in 'VaultTestUser1','VaultTestUser2') {
     try {
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name -ErrorAction SilentlyContinue
         $credential = [pscredential]::new(".\$name", $secret)
-        $probe = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $probeRoot -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$probeScript`"" -Wait -PassThru
+        $probe = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $probeRoot -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$probeScript`" $name" -Wait -PassThru
         if ($probe.ExitCode -ne 0) { throw "Standard-user elevation check failed ($($probe.ExitCode))" }
     } finally { Remove-LocalUser -Name $name }
 }
@@ -75,4 +77,7 @@ $log = Join-Path $env:RUNNER_TEMP 'vault-uninstall.log'
 $uninstall = Start-Process $uninstaller -ArgumentList "$silent /LOG=`"$log`"" -Wait -PassThru
 if (Test-Path $log) { Get-Content $log -Tail 15 }
 if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
-if (Test-Path -LiteralPath $destination) { throw 'Install directory remained after uninstall' }
+if (Test-Path -LiteralPath $destination) {
+    Get-ChildItem -LiteralPath $destination -Recurse | Select-Object -First 10 FullName
+    throw 'Install directory remained after uninstall'
+}
