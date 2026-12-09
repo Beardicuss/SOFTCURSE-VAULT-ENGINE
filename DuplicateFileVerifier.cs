@@ -100,12 +100,14 @@ namespace SoftcurseVaultCleaner
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string directory = pending.Dequeue();
+                if (!SafeCleanupEngine.IsPlainPath(directory, true)) continue;
 
                 string[] files;
                 try { files = Directory.GetFiles(directory); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { files = Array.Empty<string>(); }
-                foreach (string file in files) yield return file;
+                foreach (string file in files)
+                    if (SafeCleanupEngine.IsPlainPath(file, false)) yield return file;
 
                 string[] directories;
                 try { directories = Directory.GetDirectories(directory); }
@@ -115,8 +117,9 @@ namespace SoftcurseVaultCleaner
             }
         }
 
-        private static string ComputeSha256(string path, CancellationToken cancellationToken)
+        internal static string ComputeSha256(string path, CancellationToken cancellationToken)
         {
+            if (!SafeCleanupEngine.IsPlainPath(path, false)) throw new IOException("Unsafe or missing file.");
             using var sha256 = SHA256.Create();
             using var stream = new FileStream(
                 path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920,

@@ -238,11 +238,38 @@ namespace SoftcurseVaultCleaner
             foreach (var row in selected)
                 statusCb?.Invoke($"Preparing recoverable deletion: {System.IO.Path.GetFileName(row.FilePath)}…");
 
-            var targets = selected.Select(row => new CleanupTarget(
-                $"analyzer-duplicate:{row.FilePath}", System.IO.Path.GetFileName(row.FilePath),
-                row.FilePath, "User-confirmed duplicate", CleanupTargetType.File,
-                CleanupTargetOrigin.UserSelected));
-            return ConvertResult(await _cleanupEngine.ExecuteAsync(targets, token));
+            var keepers = rows.Where(row => row.IsHeader).ToDictionary(row => row.GroupId);
+            return await Task.Run(async () =>
+            {
+                var results = new List<CleanupItemResult>();
+                foreach (var row in selected)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var target = CleanupConfig.SelectedFile(row.FilePath);
+                    try
+                    {
+                        if (!keepers.TryGetValue(row.GroupId, out var keeper) ||
+                            string.Equals(keeper.FilePath, row.FilePath, StringComparison.OrdinalIgnoreCase) ||
+                            !SafeCleanupEngine.IsPlainPath(keeper.FilePath, false))
+                            throw new IOException("Missing or unsafe original.");
+                        using var retained = File.Open(keeper.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        if (!SafeCleanupEngine.IsPlainPath(row.FilePath, false))
+                            throw new IOException("Missing or unsafe duplicate.");
+                        using var candidate = File.Open(row.FilePath, FileMode.Open, FileAccess.Read,
+                            FileShare.Read | FileShare.Delete);
+                        if (DuplicateFileVerifier.ComputeSha256(keeper.FilePath, token) != keeper.Hash ||
+                            DuplicateFileVerifier.ComputeSha256(row.FilePath, token) != keeper.Hash)
+                            throw new IOException("Duplicate group changed since scanning.");
+                        var result = await _cleanupEngine.ExecuteAsync(new[] { target }, token);
+                        results.AddRange(result.Items);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        results.Add(new CleanupItemResult(target, row.FilePath, false, true, 0, ex.Message));
+                    }
+                }
+                return ConvertResult(new CleanupExecutionResult { Items = results });
+            }, token);
         }
 
         public IReadOnlyList<CleanupPreviewItem> PreviewJunk(IEnumerable<JunkTarget> items) =>
@@ -290,7 +317,7 @@ namespace SoftcurseVaultCleaner
                 .Select(group => new DuplicateGroup
                 {
                     GroupId = groupId++,
-                    Hash = group.Sha256.Substring(0, 8),
+                    Hash = group.Sha256,
                     FileSize = group.FileSize,
                     Files = group.Files.ToList()
                 })
@@ -350,7 +377,8 @@ namespace SoftcurseVaultCleaner
                 if (token.IsCancellationRequested) return;
                 try
                 {
-                    foreach (var file in Directory.EnumerateFiles(path))
+                    if (!SafeCleanupEngine.IsPlainPath(path, true)) return;
+                    foreach (var file in Directory.EnumerateFiles(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
                         try { long sz = new FileInfo(file).Length; if (sz >= minSize)
                             results.Add(new LargeFileResult
                             { Path = file, Size = sz, Ext = System.IO.Path.GetExtension(file).ToLower(),
@@ -413,7 +441,9 @@ namespace SoftcurseVaultCleaner
         public static long GetDirSize(string path)
         {
             long total = 0;
-            try { foreach (var f in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            if (!SafeCleanupEngine.IsPlainPath(path, true)) return 0;
+            try { foreach (var f in Directory.EnumerateFiles(path, "*", new EnumerationOptions
+                { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
                     try { total += new FileInfo(f).Length; } catch { } } catch { }
             return total;
         }

@@ -30,6 +30,10 @@ namespace SoftcurseVaultCleaner
         public bool CleanExtreme { get; set; } = false;
 
         public List<string> CustomPaths { get; set; } = new List<string>();
+        public List<string> SelectedFiles { get; set; } = new();
+        public static CleanupTarget SelectedFile(string path) =>
+            new($"file:{path}", Path.GetFileName(path), path, "Selected large file",
+                CleanupTargetType.File, CleanupTargetOrigin.UserSelected, "Custom", CleanupRisk.High);
 
     }
 
@@ -201,6 +205,7 @@ namespace SoftcurseVaultCleaner
                 AddFile("extreme:icon", "IconCache.db", Path.Combine(local, "IconCache.db"), "Explorer icon cache", "Extreme");
             }
 
+            targets.AddRange(config.SelectedFiles.Select(CleanupConfig.SelectedFile));
             foreach (string path in config.CustomPaths ?? new List<string>())
                 AddDirectory($"custom:{path}", "Custom folder", Environment.ExpandEnvironmentVariables(path.Trim()),
                     "User-selected cleanup folder", "Custom", CleanupRisk.High,

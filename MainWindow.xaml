@@ -538,7 +538,7 @@
                                                   Style="{StaticResource TechCheckBox}" Margin="0,5"
                                                   IsChecked="{Binding CleanExtreme}"/>
 
-                                        <TextBlock Text="Custom folders to clean:" Foreground="#CCCCCC" 
+                                        <TextBlock Text="Queued files and folder contents" Foreground="#CCCCCC"
                                                    FontFamily="Consolas" FontSize="11" Margin="0,15,0,5"/>
                                         <ListBox x:Name="lstCustomFolders" Height="60" 
                                                  Background="#020202" Foreground="#00FFFF" 

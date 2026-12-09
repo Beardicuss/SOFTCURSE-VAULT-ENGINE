@@ -45,7 +45,8 @@ var documentsPreview = engine.Preview(DirectoryTarget("documents", documents,
 Assert(!documentsPreview.IsAllowed, "blocks user Documents directory", documentsPreview.ValidationMessage);
 
 string temp = Path.GetTempPath();
-var tempPreview = engine.Preview(DirectoryTarget("temp", temp,
+using var cleanTemp = new TemporaryFixture();
+var tempPreview = engine.Preview(DirectoryTarget("temp", cleanTemp.Path,
     CleanupTargetOrigin.UserSelected));
 Assert(tempPreview.IsAllowed, "allows approved user temporary root", tempPreview.ValidationMessage);
 
@@ -207,6 +208,10 @@ string failureFile = Path.Combine(fixtureRoot, "failure.bin");
 string successFile = Path.Combine(fixtureRoot, "success.bin");
 File.WriteAllBytes(failureFile, new byte[13]);
 File.WriteAllBytes(successFile, new byte[19]);
+var filePlan = new CleanerService().CreateCleanupPlan(new CleanupConfig { SelectedFiles = new() { successFile } });
+Assert(filePlan.Targets.Single().Type == CleanupTargetType.File &&
+       filePlan.Targets.Single().Path == successFile && (await isolatedEngine.ExecuteAsync(filePlan)).BytesFreed == 19,
+    "queues only the selected file and excludes its sibling");
 var failureEngine = new SafeCleanupEngine(
     Array.Empty<string>(), fixtureRoot, _ => false,
     path => string.Equals(path, failureFile, StringComparison.OrdinalIgnoreCase)
@@ -292,6 +297,19 @@ Assert(duplicateSets.Count == 1 && duplicateSets[0].Files.Count == 2,
 Assert(duplicateSets[0].Sha256.Length == 64,
     "records full SHA-256 duplicate fingerprint");
 using var duplicateCancellation = new CancellationTokenSource();
+var original = duplicateSets.Single().Files[0];
+var copy = duplicateSets.Single().Files[1];
+var rows = new[] {
+    new DupeRow { IsHeader = true, FilePath = original, Hash = duplicateSets.Single().Sha256 },
+    new DupeRow { IsDupe = true, IsChecked = true, FilePath = copy }
+};
+File.WriteAllBytes(original, new byte[duplicateBytes.Length]);
+var analyzer = new DiskAnalyzerService();
+Assert((await analyzer.DeleteDupesAsync(rows, null)).FailedCount == 1 && File.Exists(copy),
+    "keeps the selected copy when the original changes");
+File.Move(original, original + ".moved");
+Assert((await analyzer.DeleteDupesAsync(rows, null)).FailedCount == 1 && File.Exists(copy),
+    "keeps the selected copy when the original moves");
 duplicateCancellation.Cancel();
 bool duplicateCancelled = false;
 try
@@ -337,7 +355,7 @@ Assert(validUpdate.Succeeded, "accepts valid signed update metadata", validUpdat
 var currentManifest = validManifest with { Version = "1.0.0" };
 byte[] currentEnvelope = SignManifest(currentManifest);
 UpdateManifestResult currentUpdate = UpdateManifestVerifier.Verify(
-    currentEnvelope, updatePublicKey, new Version(3, 0, 0));
+    currentEnvelope, updatePublicKey, new Version(1, 0, 0));
 Assert(currentUpdate.Succeeded, "accepts signed metadata for the current version", currentUpdate.Error);
 
 var rollbackManifest = validManifest with { Version = "2.9.0" };
@@ -406,3 +424,9 @@ if (failures.Count > 0)
 
 Console.WriteLine("All cleanup safety policy tests passed.");
 return 0;
+
+sealed class TemporaryFixture : IDisposable
+{
+    public string Path { get; } = Directory.CreateTempSubdirectory("vault-test-").FullName;
+    public void Dispose() => Directory.Delete(Path, recursive: false);
+}

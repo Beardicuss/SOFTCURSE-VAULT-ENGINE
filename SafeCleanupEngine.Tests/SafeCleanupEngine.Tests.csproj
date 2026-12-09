@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\DiskAnalyzerService.cs" Link="DiskAnalyzerService.cs" />
     <Compile Include="..\SafeCleanupEngine.cs" Link="SafeCleanupEngine.cs" />
     <Compile Include="..\DuplicateFileVerifier.cs" Link="DuplicateFileVerifier.cs" />
     <Compile Include="..\CleanerService.cs" Link="CleanerService.cs" />

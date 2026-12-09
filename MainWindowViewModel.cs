@@ -87,7 +87,7 @@ namespace SoftcurseVaultCleaner
             _status = "STANDBY";
             _customFolders = new ObservableCollection<string>();
             Settings.ApplyPhase1SafetyMigration();
-            DiskAnalyzer = new DiskAnalyzerViewModel();
+            DiskAnalyzer = new DiskAnalyzerViewModel { QueueFile = QueueFile };
             AutoTune = new AutoTuneViewModel();
             // Wire "Send to Vault" callback: adds paths into CustomFolders list
             DiskAnalyzer.SendPathsToVaultCallback = paths =>
@@ -314,6 +314,22 @@ namespace SoftcurseVaultCleaner
         /// <summary>
         /// Adds a folder path to the custom folders list (called from code-behind after folder dialog).
         /// </summary>
+        private readonly System.Collections.Generic.HashSet<string> _files = new(StringComparer.OrdinalIgnoreCase);
+
+        private bool QueueFile(string path)
+        {
+            if (CustomFolders.Contains(path)) return false;
+            var check = _safetyEngine.Preview(CleanupConfig.SelectedFile(path));
+            if (!check.IsAllowed)
+            {
+                AddLogMessage($"Blocked {path} — {check.ValidationMessage}");
+                return false;
+            }
+            _files.Add(path);
+            CustomFolders.Add(path);
+            return true;
+        }
+
         public void AddCustomFolder(string folderPath)
         {
             if (!string.IsNullOrWhiteSpace(folderPath) && !CustomFolders.Contains(folderPath))
@@ -340,6 +356,7 @@ namespace SoftcurseVaultCleaner
         {
             if (SelectedCustomFolder != null && CustomFolders.Contains(SelectedCustomFolder))
             {
+                _files.Remove(SelectedCustomFolder);
                 CustomFolders.Remove(SelectedCustomFolder);
                 SelectedCustomFolder = null;
             }
@@ -365,7 +382,8 @@ namespace SoftcurseVaultCleaner
                 CleanSystemDumps = CleanSystemDumps,
                 CleanDNS = CleanDNS,
                 CleanExtreme = CleanExtreme,
-                CustomPaths = CustomFolders.ToList()
+                CustomPaths = CustomFolders.Where(path => !_files.Contains(path)).ToList(),
+                SelectedFiles = CustomFolders.Where(_files.Contains).ToList()
             };
         }
 
@@ -401,6 +419,8 @@ namespace SoftcurseVaultCleaner
                 return;
             }
 
+            plan = CleanupPlan.Create(plan.Id, preview.Where(item => item.IsAllowed)
+                .Select(item => item.Target with { Path = item.CanonicalPath }));
             Status = "INITIATING CLEANUP SEQUENCE";
             Progress = 0;
 

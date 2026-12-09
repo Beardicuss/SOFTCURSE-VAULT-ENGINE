@@ -520,15 +520,14 @@ namespace SoftcurseVaultCleaner
                 "Sent to Vault Cleaner", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
+        public Func<string, bool> QueueFile { get; set; }
+
         private void ExecuteSendLargeToVault()
         {
-            var paths = LargeFiles.Where(f => f.IsChecked).Select(f => f.Folder).Distinct().ToList();
+            var paths = LargeFiles.Where(f => f.IsChecked).Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (paths.Count == 0) { Status = "No files checked — tick checkboxes first."; return; }
-            SendPathsToVaultCallback?.Invoke(paths);
-            Status = $"{paths.Count} folder(s) sent to Vault Cleaner custom folders.";
-            MessageBox.Show(
-                $"Sent {paths.Count} parent folder(s) to the Vault Cleaner tab.\n\nSwitch to 🧹 VAULT CLEANER and run \"INITIATE CLEANUP PROTOCOL\" to clean them.",
-                "Sent to Vault Cleaner", MessageBoxButton.OK, MessageBoxImage.Information);
+            int added = paths.Count(path => QueueFile?.Invoke(path) == true);
+            Status = $"Queued {added} of {paths.Count} files. See Vault Cleaner log for blocked paths.";
         }
 
         // ── Suggestions tab helpers ──────────────────────────────────────

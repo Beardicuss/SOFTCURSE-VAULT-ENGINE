@@ -269,7 +269,8 @@ namespace SoftcurseVaultCleaner
             string canonicalPath;
             try
             {
-                string expanded = Environment.ExpandEnvironmentVariables(target.Path.Trim());
+                string expanded = Path.IsPathFullyQualified(target.Path)
+                    ? target.Path : Environment.ExpandEnvironmentVariables(target.Path.Trim());
                 canonicalPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -345,6 +346,7 @@ namespace SoftcurseVaultCleaner
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 if (!File.Exists(path) && !Directory.Exists(path)) return;
+                if (!IsPlainPath(path, false)) throw new IOException("File path changed or became inaccessible.");
                 result = MovePathsToRecycleBinWithoutUi(new[] { path }, out aborted);
                 if (result == 0 && !aborted) return;
                 if (!File.Exists(path) && !Directory.Exists(path)) return;
@@ -359,6 +361,25 @@ namespace SoftcurseVaultCleaner
             if (aborted)
                 throw new IOException("Windows cancelled the Recycle Bin operation.");
             throw new IOException($"Windows could not move the item to the Recycle Bin (shell result 0x{result:X}).");
+        }
+
+        internal static bool IsPlainPath(string path, bool directory)
+        {
+            try
+            {
+                var current = Path.GetFullPath(path);
+                if (File.GetAttributes(current).HasFlag(FileAttributes.Directory) != directory) return false;
+                while (current != null)
+                {
+                    if (IsActualReparsePoint(current)) return false;
+                    current = Path.GetDirectoryName(current);
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return false;
+            }
         }
 
         private static int MovePathsToRecycleBinWithoutUi(
@@ -442,6 +463,13 @@ namespace SoftcurseVaultCleaner
                     catch (UnauthorizedAccessException) { sizes[file] = 0; }
                 }
 
+                batch.RemoveAll(file =>
+                {
+                    if (IsPlainPath(file, false)) return false;
+                    skipped.Add($"{Path.GetFileName(file)}: path changed or unavailable");
+                    return true;
+                });
+                if (batch.Count == 0) continue;
                 _ = MovePathsToRecycleBinWithoutUi(batch, out _);
 
                 foreach (string file in batch)
@@ -475,9 +503,9 @@ namespace SoftcurseVaultCleaner
                 if (!Directory.Exists(childDirectory)) continue;
                 try
                 {
-                    EnsureNotReparsePoint(childDirectory);
-                    if (!Directory.EnumerateFileSystemEntries(childDirectory).Any())
-                        MoveToRecycleBinWithoutUi(childDirectory);
+                    // Never submit a directory to Shell: new contents could arrive after inspection.
+                    if (IsPlainPath(childDirectory, true) && !Directory.EnumerateFileSystemEntries(childDirectory).Any())
+                        Directory.Delete(childDirectory, recursive: false);
                 }
                 catch (IOException)
                 {
