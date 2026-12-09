@@ -128,7 +128,7 @@ namespace SoftcurseVaultCleaner
             _cleanupTimer.Tick += (s, e) =>
             {
                 var elapsed = _cleanupStopwatch.Elapsed;
-                TimeElapsed = $"Time: {elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+                TimeElapsed = $"Time: {(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
 
                 // Update freed space periodically from actual tracked bytes
                 long freed = _cleanerService.TotalSpaceFreed;
@@ -387,7 +387,30 @@ namespace SoftcurseVaultCleaner
             };
         }
 
+        private System.Threading.CancellationTokenSource _activeCleanup;
+
         private async void StartCleaning()
+        {
+            if (IsCleaning) return;
+            using var source = new System.Threading.CancellationTokenSource();
+            _activeCleanup = source;
+            try { await RunCleanupAsync(source.Token); }
+            catch (OperationCanceledException) { Status = "CLEANUP CANCELLED"; }
+            catch (Exception ex)
+            {
+                Status = "CLEANUP FAILED";
+                AddLogMessage(ex.Message);
+            }
+            finally
+            {
+                _activeCleanup = null;
+                _cleanupTimer.Stop();
+                _cleanupStopwatch.Stop();
+                IsCleaning = false;
+            }
+        }
+
+        private async Task RunCleanupAsync(System.Threading.CancellationToken token)
         {
             var config = BuildConfig();
             IsCleaning = true;
@@ -413,6 +436,7 @@ namespace SoftcurseVaultCleaner
                 return;
             }
 
+            token.ThrowIfCancellationRequested();
             if (!CanCleanupProceed(config, preview))
             {
                 IsCleaning = false;
@@ -432,13 +456,14 @@ namespace SoftcurseVaultCleaner
 
             AddLogMessage("=== CLEANUP PROTOCOL INITIATED ===");
 
-            await _cleanerService.ExecuteCleanupAsync(UpdateProgress, SetStatus, AddLogMessage, config, plan);
+            await _cleanerService.ExecuteCleanupAsync(UpdateProgress, SetStatus, AddLogMessage, config, plan, token);
+            token.ThrowIfCancellationRequested();
 
             _cleanupStopwatch.Stop();
             _cleanupTimer.Stop();
 
             var elapsed = _cleanupStopwatch.Elapsed;
-            TimeElapsed = $"Time: {elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+            TimeElapsed = $"Time: {(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
             DiskSpace = GetDiskFreeSpace();
 
             long freed = _cleanerService.TotalSpaceFreed;
@@ -484,6 +509,7 @@ namespace SoftcurseVaultCleaner
 
         private void AbortCleaning()
         {
+            _activeCleanup?.Cancel();
             _cleanerService.RequestAbort();
             Status = "Abort requested";
         }

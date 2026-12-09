@@ -254,9 +254,17 @@ namespace SoftcurseVaultCleaner
             if (_approvedPlan.Targets.Count > 0)
                 tasks.Add(("Validated filesystem cleanup", async () =>
                 {
-                    CleanupExecutionResult result = await _cleanupEngine.ExecuteAsync(_approvedPlan, token);
-                    foreach (CleanupItemResult item in result.Items)
+                    int index = 0;
+                    foreach (var target in _approvedPlan.Targets)
                     {
+                        if (ShouldStop()) break;
+                        UpdateStatus($"Cleaning {++index}/{_approvedPlan.Targets.Count} — {target.DisplayName}");
+                        var timer = Stopwatch.StartNew();
+                        var result = await _cleanupEngine.ExecuteAsync(new[] { target }, token);
+                        if (result.WasCancelled) break;
+                        var item = result.Items.Single();
+                        if (timer.ElapsedMilliseconds >= 500)
+                            LogStatus($"TIMING: {target.DisplayName} took {timer.Elapsed.TotalSeconds:F2}s");
                         if (item.Succeeded)
                         {
                             Interlocked.Add(ref _totalSpaceFreed, item.BytesFreed);
@@ -347,7 +355,13 @@ namespace SoftcurseVaultCleaner
                 };
                 using Process process = Process.Start(startInfo)
                     ?? throw new InvalidOperationException("Could not start the hidden Recycle Bin cleanup process.");
-                await process.WaitForExitAsync(cancellationToken);
+                try { await process.WaitForExitAsync(cancellationToken); }
+                catch (OperationCanceledException)
+                {
+                    if (!process.HasExited) process.Kill();
+                    await process.WaitForExitAsync();
+                    throw;
+                }
                 if (process.ExitCode == 0)
                     LogStatus("RECYCLE BIN: Emptied successfully");
                 else
