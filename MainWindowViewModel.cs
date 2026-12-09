@@ -470,12 +470,12 @@ namespace SoftcurseVaultCleaner
             long freed = _cleanerService.TotalSpaceFreed;
             double freedMB = freed / (1024.0 * 1024.0);
             if (freedMB >= 1024)
-                SpaceFreed = $"{(config.CleanRecycleBin ? "Reclaimed" : "Moved")}: {freedMB / 1024.0:F1} GB";
+                SpaceFreed = $"Moved: {freedMB / 1024.0:F1} GB";
             else
-                SpaceFreed = $"{(config.CleanRecycleBin ? "Reclaimed" : "Moved")}: {freedMB:N0} MB";
+                SpaceFreed = $"Moved: {freedMB:N0} MB";
 
             IsCleaning = false;
-            Status = "CLEANUP PROTOCOL COMPLETE";
+            Status = _cleanerService.CompletionStatus;
         }
 
         private bool CanCleanupProceed(

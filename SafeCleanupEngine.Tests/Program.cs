@@ -50,6 +50,18 @@ void Assert(bool condition, string testName, string? detail = null)
     Console.Error.WriteLine($"FAIL {testName}{(detail == null ? string.Empty : $": {detail}")}");
 }
 
+var failedBin = new CleanerService
+{
+    EmptyRecycleBinOverride = _ => Task.FromException(new IOException("exit code 1"))
+};
+var binLog = new List<string>();
+await failedBin.ExecuteCleanupAsync(_ => { }, _ => { }, binLog.Add,
+    new CleanupConfig { CleanRecycleBin = true }, CleanupPlan.Create("test", Array.Empty<CleanupTarget>()));
+Assert(failedBin.CompletionStatus == "CLEANUP FINISHED WITH ERRORS" &&
+    binLog.Any(line => line.Contains("exit code 1")) &&
+    !binLog.Any(line => line.Contains("COMPLETED: Empty Recycle Bin")),
+    "failed bin operation propagates to final cleanup status");
+
 CleanupTarget DirectoryTarget(string id, string path, CleanupTargetOrigin origin) =>
     new(id, id, path, "Safety policy test", CleanupTargetType.DirectoryContents, origin);
 

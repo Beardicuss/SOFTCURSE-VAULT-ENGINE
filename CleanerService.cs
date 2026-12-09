@@ -54,6 +54,9 @@ namespace SoftcurseVaultCleaner
 
         public long TotalSpaceFreed => _totalSpaceFreed;
 
+        public string CompletionStatus { get; private set; } = "";
+        internal Func<CancellationToken, Task> EmptyRecycleBinOverride { get; init; }
+
         public void RequestAbort()
         {
             _abortRequested = true;
@@ -234,6 +237,7 @@ namespace SoftcurseVaultCleaner
         {
             _abortRequested = false;
             _totalSpaceFreed = 0;
+            CompletionStatus = "CLEANUP PROTOCOL COMPLETE";
             _progressCallback = progressCallback;
             _statusCallback = statusCallback;
             _logCallback = logCallback;
@@ -258,7 +262,7 @@ namespace SoftcurseVaultCleaner
                     foreach (var target in _approvedPlan.Targets)
                     {
                         if (ShouldStop()) break;
-                        UpdateStatus($"Cleaning {++index}/{_approvedPlan.Targets.Count} — {target.DisplayName}");
+                        UpdateStatus($"Cleaning {++index}/{_approvedPlan.Targets.Count} â€” {target.DisplayName}");
                         var timer = Stopwatch.StartNew();
                         long lastUpdate = -500;
                         _cleanupEngine.BatchProgress = (processed, total) =>
@@ -295,7 +299,7 @@ namespace SoftcurseVaultCleaner
 
             // Empty last so files moved during this run are actually reclaimed.
             if (config.CleanRecycleBin)
-                tasks.Add(("Empty Recycle Bin", () => CleanRecycleBinAsync(token)));
+                tasks.Add(("Empty Recycle Bin", () => (EmptyRecycleBinOverride ?? CleanRecycleBinAsync)(token)));
 
             // Execute tasks with evenly distributed progress (5% to 95%)
             int totalTasks = tasks.Count;
@@ -313,11 +317,9 @@ namespace SoftcurseVaultCleaner
             if (!ShouldStop())
             {
                 double freedMB = _totalSpaceFreed / (1024.0 * 1024.0);
-                LogStatus("=== CLEANUP PROTOCOL COMPLETE ===");
-                LogStatus(config.CleanRecycleBin
-                    ? $"SYSTEM: {freedMB:N0} MB moved, then Recycle Bin emptied"
-                    : $"SYSTEM: {freedMB:N0} MB moved to Recycle Bin (recoverable; disk space is reclaimed when it is emptied)");
-                UpdateStatus("CLEANUP PROTOCOL SUCCESSFUL");
+                LogStatus($"=== {CompletionStatus} ===");
+                LogStatus($"SYSTEM: {freedMB:N0} MB moved to Recycle Bin");
+                UpdateStatus(CompletionStatus);
                 UpdateProgress(100);
             }
             else
@@ -341,6 +343,7 @@ namespace SoftcurseVaultCleaner
             }
             catch (Exception ex)
             {
+                CompletionStatus = "CLEANUP FINISHED WITH ERRORS";
                 LogStatus($"FAILED: {taskName} - {ex.Message}");
             }
         }
@@ -348,39 +351,30 @@ namespace SoftcurseVaultCleaner
         // Cleanup methods
         private async Task CleanRecycleBinAsync(CancellationToken cancellationToken)
         {
-            try
+            string powerShell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell", "v1.0", "powershell.exe");
+            var startInfo = new ProcessStartInfo
             {
-                string powerShell = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.System),
-                    "WindowsPowerShell", "v1.0", "powershell.exe");
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = powerShell,
-                    Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden " +
-                                "-Command \"Clear-RecycleBin -Force -ErrorAction SilentlyContinue\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                using Process process = Process.Start(startInfo)
-                    ?? throw new InvalidOperationException("Could not start the hidden Recycle Bin cleanup process.");
-                try { await process.WaitForExitAsync(cancellationToken); }
-                catch (OperationCanceledException)
-                {
-                    if (!process.HasExited) process.Kill();
-                    await process.WaitForExitAsync();
-                    throw;
-                }
-                if (process.ExitCode == 0)
-                    LogStatus("RECYCLE BIN: Emptied successfully");
-                else
-                    LogStatus($"RECYCLE BIN: Cleanup finished with exit code {process.ExitCode}; unavailable entries were skipped.");
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
+                FileName = powerShell,
+                Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden " +
+                            "-Command \"Clear-RecycleBin -Force -ErrorAction Stop\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using Process process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Could not start the hidden Recycle Bin cleanup process.");
+            try { await process.WaitForExitAsync(cancellationToken); }
+            catch (OperationCanceledException)
             {
-                LogStatus($"RECYCLE BIN: Failed - {ex.Message}");
+                if (!process.HasExited) process.Kill();
+                await process.WaitForExitAsync();
+                throw;
             }
+            if (process.ExitCode != 0)
+                throw new IOException($"Emptying the Recycle Bin was incomplete (exit code {process.ExitCode}).");
+            LogStatus("RECYCLE BIN: Emptied successfully");
         }
 
         private void CleanTempFolders()
