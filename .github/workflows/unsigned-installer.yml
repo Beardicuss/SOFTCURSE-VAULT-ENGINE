@@ -42,6 +42,20 @@ jobs:
       - name: Build development installer
         shell: pwsh
         run: ./scripts/Build-UnsignedInstaller.ps1
+      - name: Verify installation and uninstall on the disposable Windows runner
+        shell: pwsh
+        run: |
+          $package = Get-Item 'artifacts/development-v1.0.0/SoftcurseVaultCleaner_Setup_v1.0.0.exe'
+          $destination = Join-Path $env:RUNNER_TEMP ('Vault Install ' + [guid]::NewGuid())
+          $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $setup = Start-Process $package.FullName -ArgumentList "$silent /DIR=`"$destination`"" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installation failed with code $($setup.ExitCode)" }
+          foreach ($name in 'Win11 Auto-Clean.exe','Softcurse.PrivilegedMaintenanceHelper.exe','unins000.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)) { throw "Missing installed file $name" }
+          }
+          $uninstall = Start-Process (Join-Path $destination 'unins000.exe') -ArgumentList $silent -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
+          if (Test-Path -LiteralPath $destination) { throw 'Install directory remained after uninstall' }
       - name: Upload development installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
