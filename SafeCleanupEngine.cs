@@ -318,6 +318,8 @@ namespace SoftcurseVaultCleaner
                 return (false, canonicalPath, "The cleanup target no longer exists.");
 
             if (target.Type == CleanupTargetType.DirectoryContents &&
+                !(target.Origin == CleanupTargetOrigin.BuiltIn && target.Id == "temp:user" &&
+                  PathComparer.Equals(canonicalPath, _approvedTemporaryRoot)) &&
                 ContainsDescendantReparsePoint(canonicalPath))
             {
                 return (false, canonicalPath,
@@ -340,19 +342,10 @@ namespace SoftcurseVaultCleaner
         {
             const int SharingViolation = 0x20;
             const int LockViolation = 0x21;
-            int result = 0;
-            bool aborted = false;
-
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                if (!File.Exists(path) && !Directory.Exists(path)) return;
-                if (!IsPlainPath(path, false)) throw new IOException("File path changed or became inaccessible.");
-                result = MovePathsToRecycleBinWithoutUi(new[] { path }, out aborted);
-                if (result == 0 && !aborted) return;
-                if (!File.Exists(path) && !Directory.Exists(path)) return;
-                if (result is not (SharingViolation or LockViolation)) break;
-                Thread.Sleep(100 * (attempt + 1));
-            }
+            if (!File.Exists(path)) return;
+            if (!IsPlainPath(path, false)) throw new IOException("File path changed or became inaccessible.");
+            int result = MovePathsToRecycleBinWithoutUi(new[] { path }, out bool aborted);
+            if ((result == 0 && !aborted) || !File.Exists(path)) return;
 
             if (result is SharingViolation or LockViolation)
                 throw new IOException("The item is in use by another process and was left untouched.");
@@ -412,6 +405,50 @@ namespace SoftcurseVaultCleaner
             return string.Join('\0', materialized) + '\0' + '\0';
         }
 
+        internal static void CollectPlainEntries(string directory, List<string> files,
+            List<string> directories, List<string> skipped, CancellationToken token)
+        {
+            var pending = new Stack<string>();
+            pending.Push(directory);
+            while (pending.TryPop(out var current))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!IsPlainPath(current, true))
+                {
+                    skipped.Add($"{Path.GetFileName(current)}: linked or inaccessible");
+                    continue;
+                }
+                try
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        EnsureDirectChild(current, entry);
+                        try
+                        {
+                            var attributes = File.GetAttributes(entry);
+                            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                                skipped.Add($"{Path.GetFileName(entry)}: link skipped");
+                            else if ((attributes & FileAttributes.Directory) != 0)
+                            {
+                                directories.Add(entry);
+                                pending.Push(entry);
+                            }
+                            else files.Add(entry);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            skipped.Add($"{Path.GetFileName(entry)}: unavailable");
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    skipped.Add($"{Path.GetFileName(current)}: unavailable");
+                }
+            }
+        }
+
         private static long DeleteDirectoryContentsRecoverably(
             string directory,
             CancellationToken cancellationToken)
@@ -420,31 +457,9 @@ namespace SoftcurseVaultCleaner
             long bytesFreed = 0;
             var skipped = new List<string>();
 
-            // Snapshot and validate the whole tree before moving anything. This prevents
-            // a late-discovered junction from producing an avoidable partial cleanup.
             var files = new List<string>();
             var directories = new List<string>();
-            var pending = new Stack<string>();
-            pending.Push(directory);
-            while (pending.Count > 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string current = pending.Pop();
-                EnsureNotReparsePoint(current);
-                foreach (string file in Directory.EnumerateFiles(current))
-                {
-                    EnsureDirectChild(current, file);
-                    EnsureNotReparsePoint(file);
-                    files.Add(file);
-                }
-                foreach (string child in Directory.EnumerateDirectories(current))
-                {
-                    EnsureDirectChild(current, child);
-                    EnsureNotReparsePoint(child);
-                    directories.Add(child);
-                    pending.Push(child);
-                }
-            }
+            CollectPlainEntries(directory, files, directories, skipped, cancellationToken);
 
             const int BatchSize = 64;
             for (int offset = 0; offset < files.Count; offset += BatchSize)
@@ -658,17 +673,17 @@ namespace SoftcurseVaultCleaner
                 {
                     string directory = pending.Pop();
                     if (_isReparsePoint(directory))
-                        throw new IOException("Cleanup refuses links, junctions, and mount points.");
+                        continue;
                     foreach (string file in Directory.EnumerateFiles(directory))
                     {
                         if (_isReparsePoint(file))
-                            throw new IOException("Cleanup refuses links, junctions, and mount points.");
+                            continue;
                         total += new FileInfo(file).Length;
                     }
                     foreach (string child in Directory.EnumerateDirectories(directory))
                     {
                         if (_isReparsePoint(child))
-                            throw new IOException("Cleanup refuses links, junctions, and mount points.");
+                            continue;
                         pending.Push(child);
                     }
                 }

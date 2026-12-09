@@ -128,6 +128,22 @@ Assert(!descendantLinkEngine.Preview(DirectoryTarget(
         "descendant-link", canonicalDirectory, CleanupTargetOrigin.BuiltIn)).IsAllowed,
     "blocks directory containing a junction or symbolic link");
 
+var tempEngine = new SafeCleanupEngine(Array.Empty<string>(), canonicalDirectory,
+    path => string.Equals(path, descendantLink, StringComparison.OrdinalIgnoreCase));
+Assert(tempEngine.Preview(DirectoryTarget("temp:user", canonicalDirectory, CleanupTargetOrigin.BuiltIn)).IsAllowed,
+    "allows partial inspection of built-in TEMP");
+Assert(!tempEngine.Preview(DirectoryTarget("temp:user", canonicalDirectory, CleanupTargetOrigin.UserSelected)).IsAllowed,
+    "custom folders cannot opt into partial TEMP handling");
+var collected = new List<string>();
+var sibling = Path.Combine(canonicalDirectory, "ordinary.tmp");
+File.WriteAllText(sibling, "fixture");
+SafeCleanupEngine.CollectPlainEntries(canonicalDirectory, collected, new(), new(), CancellationToken.None);
+Assert(collected.Contains(sibling), "collects ordinary TEMP files");
+File.WriteAllText(Path.Combine(descendantLink, "excluded.tmp"), "excluded");
+Assert(tempEngine.Preview(DirectoryTarget("temp:user", canonicalDirectory, CleanupTargetOrigin.BuiltIn))
+    .EstimatedBytes == normalizedPreview.EstimatedBytes + new FileInfo(sibling).Length, "TEMP estimate excludes linked subtrees and counts ordinary siblings");
+File.Delete(sibling);
+
 var allCategoriesConfig = new CleanupConfig
 {
     CleanTempFiles = true,
