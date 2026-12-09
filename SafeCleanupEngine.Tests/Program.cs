@@ -117,6 +117,10 @@ Assert(!engine.Preview(DirectoryTarget("empty", "  ", CleanupTargetOrigin.UserSe
 
 string fixtureRoot = Path.Combine(temp, "softcurse-safety-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(fixtureRoot);
+string lockedFixture = Path.Combine(fixtureRoot, "locked.tmp");
+using (File.Open(lockedFixture, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+    Assert(SafeCleanupEngine.IsLockedAgainstDeletion(lockedFixture), "recognizes a file that denies delete sharing");
+Assert(!SafeCleanupEngine.IsLockedAgainstDeletion(lockedFixture), "released file remains eligible for recycling");
 string canonicalDirectory = Path.Combine(fixtureRoot, "canonical");
 string nestedDirectory = Path.Combine(canonicalDirectory, "nested");
 Directory.CreateDirectory(nestedDirectory);

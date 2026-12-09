@@ -356,6 +356,20 @@ namespace SoftcurseVaultCleaner
             throw new IOException($"Windows could not move the item to the Recycle Bin (shell result 0x{result:X}).");
         }
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenForDeleteCheck(
+            string path, uint access, FileShare share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+        internal static bool IsLockedAgainstDeletion(string path)
+        {
+            const uint deleteAccess = 0x10000;
+            const uint openReparsePoint = 0x00200000;
+            using var handle = OpenForDeleteCheck(path, deleteAccess, FileShare.ReadWrite | FileShare.Delete,
+                IntPtr.Zero, FileMode.Open, openReparsePoint, IntPtr.Zero);
+            return handle.IsInvalid && Marshal.GetLastWin32Error() is 32 or 33;
+        }
+
         internal static bool IsPlainPath(string path, bool directory)
         {
             try
@@ -483,7 +497,12 @@ namespace SoftcurseVaultCleaner
 
                 batch.RemoveAll(file =>
                 {
-                    if (IsPlainPath(file, false)) return false;
+                    if (IsPlainPath(file, false))
+                    {
+                        if (!IsLockedAgainstDeletion(file)) return false;
+                        skipped.Add($"{Path.GetFileName(file)}: file is in use");
+                        return true;
+                    }
                     skipped.Add($"{Path.GetFileName(file)}: path changed or unavailable");
                     return true;
                 });

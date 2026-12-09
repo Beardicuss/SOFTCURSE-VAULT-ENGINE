@@ -358,13 +358,15 @@ namespace SoftcurseVaultCleaner
             {
                 FileName = powerShell,
                 Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden " +
-                            "-Command \"Clear-RecycleBin -Force -ErrorAction Stop\"",
+                            "-Command \"try { Clear-RecycleBin -Force -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\"",
                 UseShellExecute = false,
+                RedirectStandardError = true,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
             using Process process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Could not start the hidden Recycle Bin cleanup process.");
+            var errorOutput = process.StandardError.ReadToEndAsync(cancellationToken);
             try { await process.WaitForExitAsync(cancellationToken); }
             catch (OperationCanceledException)
             {
@@ -372,8 +374,9 @@ namespace SoftcurseVaultCleaner
                 await process.WaitForExitAsync();
                 throw;
             }
+            string detail = (await errorOutput).Trim();
             if (process.ExitCode != 0)
-                throw new IOException($"Emptying the Recycle Bin was incomplete (exit code {process.ExitCode}).");
+                throw new IOException($"Emptying the Recycle Bin was incomplete (exit code {process.ExitCode}). {detail}");
             LogStatus("RECYCLE BIN: Emptied successfully");
         }
 
