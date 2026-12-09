@@ -5,12 +5,18 @@ using System.Security.Cryptography;
 using System.Text.Json;
 
 // Opt-in only. Never empty the user's Recycle Bin.
-if (args.SequenceEqual(new[] { "--benchmark-recycle" }))
+if (args.Length > 0 && args[0] == "--benchmark-recycle")
 {
+    int count = 128;
+    if (args.Length > 2 || (args.Length == 2 &&
+        (!int.TryParse(args[1], out count) || count < 1 || count > 4096)))
+        throw new ArgumentException("Use --benchmark-recycle [file count from 1 to 4096].");
+    int fileSize = args.Length == 2 ? 256 * 1024 : 1024;
+    byte[] payload = new byte[fileSize];
+    RandomNumberGenerator.Fill(payload);
     var fixture = Directory.CreateTempSubdirectory("svc-benchmark-");
-    const int count = 128;
     for (int i = 0; i < count; i++)
-        File.WriteAllBytes(Path.Combine(fixture.FullName, $"svc-benchmark-{i}.tmp"), new byte[1024]);
+        File.WriteAllBytes(Path.Combine(fixture.FullName, $"svc-benchmark-{i}.tmp"), payload);
     var probe = new SafeCleanupEngine();
     var batches = new List<int>();
     probe.BatchProgress = (done, total) => batches.Add(done);
@@ -20,8 +26,10 @@ if (args.SequenceEqual(new[] { "--benchmark-recycle" }))
     var run = await probe.ExecuteAsync(new[] { target });
     clock.Stop();
     Console.WriteLine($"{run.BytesFreed} bytes recycled in {clock.Elapsed.TotalSeconds:F3}s. {run.Items.Single().Message}");
-    if (run.BytesFreed != count * 1024 || run.FailedCount != 0 ||
-        !batches.SequenceEqual(new[] { 0, 64, count }) || fixture.EnumerateFileSystemInfos().Any())
+    var expectedBatches = Enumerable.Range(0, (count + 63) / 64).Select(batch => batch * 64);
+    if (count > 64) expectedBatches = expectedBatches.Append(count);
+    if (run.BytesFreed != (long)count * fileSize || run.FailedCount != 0 ||
+        !batches.SequenceEqual(expectedBatches) || fixture.EnumerateFileSystemInfos().Any())
         throw new InvalidOperationException($"Benchmark incomplete. Inspect {fixture.FullName}");
     fixture.Delete(false);
     return 0;
