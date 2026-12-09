@@ -68,6 +68,11 @@ foreach ($name in 'VaultTestUser1','VaultTestUser2') {
         if ($probe.ExitCode -ne 0) { throw "Standard-user elevation check failed ($($probe.ExitCode))" }
     } finally { Remove-LocalUser -Name $name }
 }
-$uninstall = Start-Process (Join-Path $destination 'unins000.exe') -ArgumentList $silent -Wait -PassThru
+$registration = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A3F7B2C1-8D4E-4F6A-9E2B-1C3D5F7A8B9E}_is1'
+$uninstaller = $registration.UninstallString.Trim('"')
+if ((Split-Path $uninstaller) -ne $destination) { throw 'Unexpected registered uninstall location' }
+$log = Join-Path $env:RUNNER_TEMP 'vault-uninstall.log'
+$uninstall = Start-Process $uninstaller -ArgumentList "$silent /LOG=`"$log`"" -Wait -PassThru
+if (Test-Path $log) { Get-Content $log -Tail 15 }
 if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
 if (Test-Path -LiteralPath $destination) { throw 'Install directory remained after uninstall' }
