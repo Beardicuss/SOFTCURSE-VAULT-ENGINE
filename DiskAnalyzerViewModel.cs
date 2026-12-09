@@ -111,7 +111,52 @@ namespace SoftcurseVaultCleaner
                 RefreshDriveInfo();
             }
         }
-        public string OverviewTitle => $"Top-Level {SelectedDrive} Folder Sizes (read-only)";
+        private string _folder;
+        private string _extension = "";
+        public string OverviewTitle => _folder ?? SelectedDrive;
+        public IEnumerable<FolderSizeResult> Tiles => TopFolders.Where(x => x.Size > 0).Take(20);
+        public string DriveOverview { get; private set; }
+        public ICommand BrowseCommand { get; }
+        public ICommand ParentCommand { get; }
+        public string ExtensionFilter
+        {
+            get => _extension;
+            set
+            {
+                if (IsScanning) return;
+                _extension = (value ?? "").Trim().TrimStart('.');
+                foreach (var file in LargeFiles) file.IsChecked = false;
+                RaisePC(nameof(ExtensionFilter));
+                RaisePC(nameof(VisibleFiles));
+                UpdateLargeSelectedSize();
+            }
+        }
+        public IEnumerable<LargeFileResult> VisibleFiles => LargeFiles.Where(f => _extension.Length == 0 ||
+            Path.GetExtension(f.Path).TrimStart('.').Equals(_extension, StringComparison.OrdinalIgnoreCase));
+
+        private async void BrowseFolder(string path)
+        {
+            if (IsScanning || string.IsNullOrEmpty(path) ||
+                !string.Equals(Path.GetPathRoot(path), SelectedDrive, StringComparison.OrdinalIgnoreCase) ||
+                !SafeCleanupEngine.IsPlainPath(path, true)) return;
+            IsScanning = true;
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            try
+            {
+                var rows = await Task.Run(() => _svc.ScanTopFolders(path, msg => Dispatch(() => Status = msg), token), token);
+                token.ThrowIfCancellationRequested();
+                TopFolders.Clear();
+                foreach (var row in rows) TopFolders.Add(row);
+                _folder = path;
+                RaisePC(nameof(OverviewTitle));
+                RaisePC(nameof(Tiles));
+                Status = rows.Count == 0 ? "Empty or inaccessible folder" : $"Showing {rows.Count} entries";
+            }
+            catch (OperationCanceledException) { Status = "Folder scan cancelled"; }
+            catch (Exception ex) { Status = ex.Message; }
+            finally { IsScanning = false; }
+        }
 
         public string JunkSelectedStr  { get => _junkSelectedStr;  set { _junkSelectedStr  = value; RaisePC(nameof(JunkSelectedStr));  } }
         public string LargeSelectedStr { get => _largeSelectedStr; set { _largeSelectedStr = value; RaisePC(nameof(LargeSelectedStr)); } }
@@ -174,6 +219,9 @@ namespace SoftcurseVaultCleaner
         {
             DupRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
+            BrowseCommand = new RelayCommand<string>(BrowseFolder);
+            ParentCommand = new RelayCommand(() => BrowseFolder(Directory.GetParent(OverviewTitle)?.FullName));
+
             ScanCommand       = new RelayCommand(StartDeepScan,   () => !IsScanning);
             CancelScanCommand = new RelayCommand(CancelScan,       () =>  IsScanning);
             DupScanCommand    = new RelayCommand(StartDupScan,    () => !IsScanning);
@@ -184,7 +232,7 @@ namespace SoftcurseVaultCleaner
             DeselectAllJunkCommand = new RelayCommand(() => SetJunkChecked(JunkFiltered, false));
             DeleteJunkCommand      = new RelayCommand(ExecuteDeleteJunk, () => !IsScanning);
 
-            SelectAllLargeCommand   = new RelayCommand(() => SetChecked(LargeFiles, true));
+            SelectAllLargeCommand   = new RelayCommand(() => SetChecked(VisibleFiles, true));
             DeselectAllLargeCommand = new RelayCommand(() => SetChecked(LargeFiles, false));
             DeleteLargeCommand      = new RelayCommand(ExecuteDeleteLarge, () => !IsScanning);
             OpenFileLocationCommand = new RelayCommand<string>(OpenFileLocation);
@@ -215,8 +263,11 @@ namespace SoftcurseVaultCleaner
 
         // ── Deep scan ─────────────────────────────────────────────────────
 
-        private async void StartDeepScan()
+        private async void StartDeepScan() => await RefreshScanAsync();
+
+        private async Task RefreshScanAsync(string summary = null)
         {
+            if (!AvailableDrives.Contains(SelectedDrive)) { Status = "Refresh disks to select an available drive."; return; }
             IsScanning = true; Progress = 0;
             ClearAll();
             _cts = new CancellationTokenSource();
@@ -231,9 +282,11 @@ namespace SoftcurseVaultCleaner
                     pct => Dispatch(() => Progress = pct),
                     _cts.Token);
 
+                _cts.Token.ThrowIfCancellationRequested();
                 Dispatch(() =>
                 {
                     foreach (var r in result.TopFolders)  TopFolders.Add(r);
+                    RaisePC(nameof(Tiles));
                     foreach (var r in result.JunkTargets)
                     {
                         JunkItems.Add(r);
@@ -252,7 +305,7 @@ namespace SoftcurseVaultCleaner
                     {
                         var clone = new JunkTarget
                         {
-                            Label = r.Label, FullPath = r.FullPath, Size = r.Size,
+                            CatalogId = r.CatalogId, RequiredPrivilege = r.RequiredPrivilege, Label = r.Label, FullPath = r.FullPath, Size = r.Size,
                             Safe = r.Safe, Category = r.Category, Note = r.Note,
                             IsFile = r.IsFile, IsChecked = false
                         };
@@ -265,15 +318,17 @@ namespace SoftcurseVaultCleaner
 
                     SafeTotalStr   = SizeFormatter.Format(result.TotalJunkSafe);
                     ReviewTotalStr = SizeFormatter.Format(result.TotalJunkReview);
+                    RaisePC(nameof(VisibleFiles));
                     LargeCountStr  = $"{result.LargeFiles.Count} files";
                     ProgCountStr   = $"{result.Programs.Count} apps";
 
                     Suggestions = DiskAnalyzerService.BuildSuggestions(result, SelectedDrive);
                     RefreshDriveInfo();
-                    Status = $"Scan complete ✓ — {result.JunkTargets.Count} junk locations | {result.LargeFiles.Count} large files | {result.Programs.Count} programs";
+                    Status = summary ?? $"Scan complete ✓ — {result.JunkTargets.Count} junk locations | {result.LargeFiles.Count} large files | {result.Programs.Count} programs";
                 });
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Scan cancelled."); }
+            catch (Exception ex) { Status = $"Scan failed: {ex.Message}"; }
             finally { Dispatch(() => IsScanning = false); }
         }
 
@@ -341,21 +396,10 @@ namespace SoftcurseVaultCleaner
             _cts = new CancellationTokenSource();
             try
             {
-                var result = await _svc.DeleteJunkAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
-                Dispatch(() =>
-                {
-                    // Remove successfully deleted items from both collections
-                    var toRemove = JunkItems.Where(j => j.IsChecked && IsJunkTargetCleared(j)).ToList();
-                    foreach (var item in toRemove) { JunkItems.Remove(item); }
-                    ApplyJunkFilter();
-                    UpdateJunkSelectedSize();
-                    RefreshDriveInfo();
-
-                    string summary = $"Moved {result.DeletedCount} item(s) to Recycle Bin — {result.BytesFreedStr}";
-                    if (result.FailedCount > 0)
-                        summary += $" ({result.FailedCount} busy, changed, or safety-blocked target(s) left untouched)";
-                    Status = summary;
-                });
+                var cleanup = await _svc.DeleteJunkAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
+                if (_cts.IsCancellationRequested) { InvalidateResults(); Status = "Cleanup cancelled"; return; }
+                string outcome = $"Moved {cleanup.DeletedCount} items ({cleanup.BytesFreedStr}). Failed or partial: {cleanup.FailedCount}.";
+                await RefreshScanAsync(outcome);
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Deletion cancelled."); }
             finally { Dispatch(() => IsScanning = false); }
@@ -379,19 +423,10 @@ namespace SoftcurseVaultCleaner
             _cts = new CancellationTokenSource();
             try
             {
-                var result = await _svc.DeleteLargeFilesAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
-                Dispatch(() =>
-                {
-                    var toRemove = LargeFiles.Where(f => f.IsChecked && !File.Exists(f.Path)).ToList();
-                    foreach (var item in toRemove) LargeFiles.Remove(item);
-                    UpdateLargeSelectedSize();
-                    RefreshDriveInfo();
-
-                    string summary = $"Moved {result.DeletedCount} file(s) to Recycle Bin — {result.BytesFreedStr}";
-                    if (result.FailedCount > 0) summary += $" ({result.FailedCount} failed)";
-                    Status = summary;
-                    MessageBox.Show(summary, "Deletion Complete", MessageBoxButton.OK, MessageBoxImage.Information);
-                });
+                var cleanup = await _svc.DeleteLargeFilesAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
+                if (_cts.IsCancellationRequested) { InvalidateResults(); Status = "Cleanup cancelled"; return; }
+                string outcome = $"Moved {cleanup.DeletedCount} items ({cleanup.BytesFreedStr}). Failed or partial: {cleanup.FailedCount}.";
+                await RefreshScanAsync(outcome);
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Deletion cancelled."); }
             finally { Dispatch(() => IsScanning = false); }
@@ -416,19 +451,10 @@ namespace SoftcurseVaultCleaner
             _cts = new CancellationTokenSource();
             try
             {
-                var result = await _svc.DeleteDupesAsync(DupeRows, m => Dispatch(() => Status = m), _cts.Token);
-                Dispatch(() =>
-                {
-                    var toRemove = DupeRows.Where(r => r.IsDupe && r.IsChecked && !File.Exists(r.FilePath)).ToList();
-                    foreach (var row in toRemove) DupeRows.Remove(row);
-                    UpdateDupeSelectedSize();
-                    RefreshDriveInfo();
-
-                    string summary = $"Moved {result.DeletedCount} duplicate(s) to Recycle Bin — {result.BytesFreedStr}";
-                    if (result.FailedCount > 0) summary += $" ({result.FailedCount} failed)";
-                    Status = summary;
-                    MessageBox.Show(summary, "Deletion Complete", MessageBoxButton.OK, MessageBoxImage.Information);
-                });
+                var cleanup = await _svc.DeleteDupesAsync(DupeRows, m => Dispatch(() => Status = m), _cts.Token);
+                if (_cts.IsCancellationRequested) { InvalidateResults(); Status = "Cleanup cancelled"; return; }
+                string outcome = $"Moved {cleanup.DeletedCount} items ({cleanup.BytesFreedStr}). Failed or partial: {cleanup.FailedCount}.";
+                await RefreshScanAsync(outcome);
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Deletion cancelled."); }
             finally { Dispatch(() => IsScanning = false); }
@@ -442,7 +468,7 @@ namespace SoftcurseVaultCleaner
             UpdateJunkSelectedSize();
         }
 
-        private void SetChecked<T>(ObservableCollection<T> col, bool value) where T : SelectableItem
+        private void SetChecked<T>(IEnumerable<T> col, bool value) where T : SelectableItem
         {
             foreach (var item in col) item.IsChecked = value;
         }
@@ -458,7 +484,7 @@ namespace SoftcurseVaultCleaner
             long total = JunkFiltered.Where(j => j.IsChecked).Sum(j => j.Size);
             int  count = JunkFiltered.Count(j => j.IsChecked);
             JunkSelectedStr = count > 0
-                ? $"{count} item(s) checked — {SizeFormatter.Format(total)} will be freed"
+                ? $"{count} item(s) checked — {SizeFormatter.Format(total)} selected for recycling"
                 : "0 items selected";
         }
 
@@ -467,7 +493,7 @@ namespace SoftcurseVaultCleaner
             long total = LargeFiles.Where(f => f.IsChecked).Sum(f => f.Size);
             int  count = LargeFiles.Count(f => f.IsChecked);
             LargeSelectedStr = count > 0
-                ? $"{count} file(s) checked — {SizeFormatter.Format(total)} will be freed"
+                ? $"{count} file(s) checked — {SizeFormatter.Format(total)} selected for recycling"
                 : "0 files selected";
         }
 
@@ -476,7 +502,7 @@ namespace SoftcurseVaultCleaner
             long total = DupeRows.Where(r => r.IsDupe && r.IsChecked).Sum(r => r.FileSize);
             int  count = DupeRows.Count(r => r.IsDupe && r.IsChecked);
             DupeSelectedStr = count > 0
-                ? $"{count} duplicate(s) checked — {SizeFormatter.Format(total)} will be freed"
+                ? $"{count} duplicate(s) checked — {SizeFormatter.Format(total)} selected for recycling"
                 : "0 duplicates selected";
         }
 
@@ -496,6 +522,7 @@ namespace SoftcurseVaultCleaner
         private void PopulateAvailableDrives()
         {
             string previousSelection = SelectedDrive;
+            InvalidateResults();
             AvailableDrives.Clear();
             foreach (var drive in System.IO.DriveInfo.GetDrives())
             {
@@ -509,7 +536,7 @@ namespace SoftcurseVaultCleaner
             }
             if (AvailableDrives.Count > 0)
             {
-                string systemDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+                string systemDrive = Path.GetPathRoot(Environment.SystemDirectory);
                 SelectedDrive = AvailableDrives.Contains(previousSelection)
                     ? previousSelection
                     : AvailableDrives.Contains(systemDrive) ? systemDrive : AvailableDrives[0];
@@ -553,7 +580,7 @@ namespace SoftcurseVaultCleaner
             long total = SuggestionItems.Where(j => j.IsChecked && j.Safe).Sum(j => j.Size);
             int  count = SuggestionItems.Count(j => j.IsChecked && j.Safe);
             SuggSelectedStr = count > 0
-                ? $"{count} item(s) checked — {SizeFormatter.Format(total)} will be freed"
+                ? $"{count} item(s) checked — {SizeFormatter.Format(total)} selected for recycling"
                 : "0 items selected";
         }
 
@@ -570,27 +597,10 @@ namespace SoftcurseVaultCleaner
             _cts = new CancellationTokenSource();
             try
             {
-                var result = await _svc.DeleteJunkAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
-                Dispatch(() =>
-                {
-                    // Only remove entries whose targets are now empty/missing.
-                    foreach (var item in selected.Where(IsJunkTargetCleared).ToList())
-                    {
-                        SuggestionItems.Remove(item);
-                        var matching = JunkItems.FirstOrDefault(j =>
-                            string.Equals(j.FullPath, item.FullPath, StringComparison.OrdinalIgnoreCase));
-                        if (matching != null) JunkItems.Remove(matching);
-                    }
-                    ApplyJunkFilter();
-                    UpdateSuggSelectedSize();
-                    UpdateJunkSelectedSize();
-                    RefreshDriveInfo();
-
-                    string summary = $"Moved {result.DeletedCount} item(s) to Recycle Bin — {result.BytesFreedStr}";
-                    if (result.FailedCount > 0)
-                        summary += $" ({result.FailedCount} busy, changed, or safety-blocked target(s) left untouched)";
-                    Status = summary;
-                });
+                var cleanup = await _svc.DeleteJunkAsync(selected, m => Dispatch(() => Status = m), _cts.Token);
+                if (_cts.IsCancellationRequested) { InvalidateResults(); Status = "Cleanup cancelled"; return; }
+                string outcome = $"Moved {cleanup.DeletedCount} items ({cleanup.BytesFreedStr}). Failed or partial: {cleanup.FailedCount}.";
+                await RefreshScanAsync(outcome);
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Deletion cancelled."); }
             finally { Dispatch(() => IsScanning = false); }
@@ -630,26 +640,24 @@ namespace SoftcurseVaultCleaner
             return false;
         }
 
-        private static bool IsJunkTargetCleared(JunkTarget item)
+        public void InvalidateResults()
         {
-            try
-            {
-                if (item.IsFile) return !File.Exists(item.FullPath);
-                return !Directory.Exists(item.FullPath) ||
-                       !Directory.EnumerateFileSystemEntries(item.FullPath).Any();
-            }
-            catch
-            {
-                return false;
-            }
+            ClearAll();
+            RefreshDriveInfo();
+            Progress = 0;
+            Status = "Scan to refresh results.";
         }
 
         private void ClearAll()
         {
             SafeTotalStr = ReviewTotalStr = LargeCountStr = ProgCountStr = "-";
             Suggestions = string.Empty;
-            TopFolders.Clear(); JunkItems.Clear(); JunkFiltered.Clear();
-            LargeFiles.Clear(); Programs.Clear(); DupeRows.Clear(); SuggestionItems.Clear();
+            _folder = null;
+            RaisePC(nameof(OverviewTitle));
+            TopFolders.Clear();
+            RaisePC(nameof(Tiles));
+            JunkItems.Clear(); JunkFiltered.Clear();
+            LargeFiles.Clear(); RaisePC(nameof(VisibleFiles)); Programs.Clear(); DupeRows.Clear(); SuggestionItems.Clear();
             JunkSelectedStr  = "0 B selected";
             LargeSelectedStr = "0 B selected";
             DupeSelectedStr  = "0 B selected";
@@ -660,6 +668,18 @@ namespace SoftcurseVaultCleaner
         {
             try
             {
+                var summaries = new List<string>();
+                foreach (var root in AvailableDrives)
+                {
+                    try
+                    {
+                        var volume = new System.IO.DriveInfo(root);
+                        summaries.Add($"{root} {SizeFormatter.Format(volume.AvailableFreeSpace)} free of {SizeFormatter.Format(volume.TotalSize)}");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { summaries.Add($"{root} unavailable"); }
+                }
+                DriveOverview = string.Join("     |     ", summaries);
+                RaisePC(nameof(DriveOverview));
                 string drive = _selectedDrive;
                 var d = new System.IO.DriveInfo(drive);
                 double free  = d.AvailableFreeSpace / 1073741824.0;
@@ -722,7 +742,7 @@ namespace SoftcurseVaultCleaner
                     {
                         var clone = new JunkTarget
                         {
-                            Label = r.Label, FullPath = r.FullPath, Size = r.Size,
+                            CatalogId = r.CatalogId, RequiredPrivilege = r.RequiredPrivilege, Label = r.Label, FullPath = r.FullPath, Size = r.Size,
                             Safe = r.Safe, Category = r.Category, Note = r.Note,
                             IsFile = r.IsFile, IsChecked = false
                         };
@@ -743,7 +763,7 @@ namespace SoftcurseVaultCleaner
         private async void RescanLarge()
         {
             IsScanning = true; Progress = 0;
-            LargeFiles.Clear();
+            LargeFiles.Clear(); RaisePC(nameof(VisibleFiles));
             _cts = new CancellationTokenSource();
             long minBytes = ParseMinSize(MinFileSizeLabel);
             try
@@ -761,6 +781,7 @@ namespace SoftcurseVaultCleaner
                         LargeFiles.Add(r);
                         r.PropertyChanged += (s, e) => { if (e.PropertyName == nameof(LargeFileResult.IsChecked)) UpdateLargeSelectedSize(); };
                     }
+                    RaisePC(nameof(VisibleFiles));
                     LargeCountStr = $"{result.LargeFiles.Count} files";
                     Status = $"Large files rescan complete ✓ — {result.LargeFiles.Count} files found";
                 });
@@ -796,6 +817,9 @@ namespace SoftcurseVaultCleaner
 
             // Drive info
             sb.AppendLine($"Drive: {DriveInfo}");
+            sb.AppendLine(DriveOverview);
+            sb.AppendLine($"Folder: {OverviewTitle}");
+            foreach (var row in TopFolders) sb.AppendLine($"{row.FullPath}  {row.SizeStr}  {row.Note}");
             sb.AppendLine();
 
             // Junk

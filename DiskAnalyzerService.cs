@@ -55,6 +55,7 @@ namespace SoftcurseVaultCleaner
 
     public class JunkTarget : SelectableItem
     {
+        public string CatalogId { get; set; }
         public string Label    { get; set; }
         public string FullPath { get; set; }
         public long   Size     { get; set; }
@@ -143,7 +144,7 @@ namespace SoftcurseVaultCleaner
             Action<string> statusCb,
             Action<int> progressCb, CancellationToken token = default)
         {
-            if (string.IsNullOrWhiteSpace(rootDrive)) rootDrive = "C:\\";
+            if (string.IsNullOrWhiteSpace(rootDrive)) throw new ArgumentException("Select an available drive.");
             return await Task.Run(() =>
                 RunScan(minFileSizeBytes, rootDrive, statusCb, progressCb, token), token);
         }
@@ -159,16 +160,17 @@ namespace SoftcurseVaultCleaner
             if (token.IsCancellationRequested) return result;
 
             Status("Phase 2/4 — Scanning junk & cache locations…");
-            var junkList = BuildJunkTargets();
+            var junkList = BuildJunkTargets().Where(item =>
+                string.Equals(Path.GetPathRoot(item.FullPath), rootDrive, StringComparison.OrdinalIgnoreCase)).ToList();
             for (int i = 0; i < junkList.Count; i++)
             {
                 if (token.IsCancellationRequested) break;
                 var t = junkList[i];
                 Status($"Phase 2/4 — Checking: {t.Label}…");
-                long sz = MeasurePath(t.FullPath, out bool isFile);
+                long sz = PreviewJunk(new[] { t })[0].EstimatedBytes;
                 if (sz > 0)
                 {
-                    t.Size = sz; t.IsFile = isFile;
+                    t.Size = sz;
                     result.JunkTargets.Add(t);
                     if (t.Safe) result.TotalJunkSafe   += sz;
                     else        result.TotalJunkReview += sz;
@@ -205,7 +207,7 @@ namespace SoftcurseVaultCleaner
                 statusCb?.Invoke($"Preparing recoverable deletion: {item.Label}…");
 
             var targets = selected.Select(item => new CleanupTarget(
-                $"analyzer-junk:{item.Label}", item.Label, item.FullPath, item.Note,
+                item.CatalogId ?? $"analyzer-junk:{item.Label}", item.Label, item.FullPath, item.Note,
                 item.IsFile ? CleanupTargetType.File : CleanupTargetType.DirectoryContents,
                 CleanupTargetOrigin.BuiltIn, "Analyzer",
                 item.Safe ? CleanupRisk.Low : CleanupRisk.High, item.RequiredPrivilege));
@@ -274,7 +276,7 @@ namespace SoftcurseVaultCleaner
 
         public IReadOnlyList<CleanupPreviewItem> PreviewJunk(IEnumerable<JunkTarget> items) =>
             _cleanupEngine.Preview(items.Select(item => new CleanupTarget(
-                $"analyzer-junk:{item.Label}", item.Label, item.FullPath, item.Note,
+                item.CatalogId ?? $"analyzer-junk:{item.Label}", item.Label, item.FullPath, item.Note,
                 item.IsFile ? CleanupTargetType.File : CleanupTargetType.DirectoryContents,
                 CleanupTargetOrigin.BuiltIn, "Analyzer",
                 item.Safe ? CleanupRisk.Low : CleanupRisk.High, item.RequiredPrivilege)));
@@ -326,11 +328,11 @@ namespace SoftcurseVaultCleaner
 
         // ── SCAN HELPERS ─────────────────────────────────────────────────────
 
-        private List<FolderSizeResult> ScanTopFolders(string rootDrive, Action<string> Status, CancellationToken token)
+        internal List<FolderSizeResult> ScanTopFolders(string rootDrive, Action<string> Status, CancellationToken token)
         {
             var results = new List<FolderSizeResult>();
             long driveTotal = 1;
-            try { driveTotal = new DriveInfo(rootDrive).TotalSize; } catch { }
+            try { driveTotal = new DriveInfo(Path.GetPathRoot(rootDrive)).TotalSize; } catch { }
 
             var notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -353,16 +355,16 @@ namespace SoftcurseVaultCleaner
                     if (token.IsCancellationRequested) break;
                     string name = System.IO.Path.GetFileName(entry);
                     Status($"Phase 1/4 — Sizing {rootDrive}{name}…");
-                    long sz = MeasurePath(entry, out _);
+                    long sz = MeasureOverview(entry, token, out int skipped);
                     notes.TryGetValue(name, out string note);
                     results.Add(new FolderSizeResult
                     {
                         Name = name, FullPath = entry, Size = sz,
-                        PctStr = $"{sz / (double)driveTotal * 100:F1}%", Note = note ?? ""
+                        PctStr = $"{sz / (double)driveTotal * 100:F1}%", Note = skipped > 0 ? $"Partial: {skipped} inaccessible or linked entries" : note ?? ""
                     });
                 }
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Status(ex.Message); }
             results.Sort((a, b) => b.Size.CompareTo(a.Size));
             return results;
         }
@@ -409,7 +411,7 @@ namespace SoftcurseVaultCleaner
             };
             foreach (string root in roots)
             {
-                if (!Directory.Exists(root)) continue;
+                if (!string.Equals(Path.GetPathRoot(root), driveRoot, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(root)) continue;
                 try
                 {
                     foreach (var dir in Directory.GetDirectories(root))
@@ -426,16 +428,40 @@ namespace SoftcurseVaultCleaner
             return results;
         }
 
-        private long MeasurePath(string path, out bool isFile)
+        internal static long MeasureOverview(string path, CancellationToken token, out int skipped)
         {
-            isFile = false;
-            try
+            skipped = 0;
+            long size = 0;
+            var pending = new Stack<string>();
+            pending.Push(path);
+            while (pending.TryPop(out string current))
             {
-                if (File.Exists(path))      { isFile = true; return new FileInfo(path).Length; }
-                if (Directory.Exists(path)) { return GetDirSize(path); }
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (File.Exists(current))
+                    {
+                        if (SafeCleanupEngine.IsPlainPath(current, false)) size += new FileInfo(current).Length;
+                        else skipped++;
+                        continue;
+                    }
+                    if (!SafeCleanupEngine.IsPlainPath(current, true)) { skipped++; continue; }
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        try
+                        {
+                            var attributes = File.GetAttributes(entry);
+                            if ((attributes & FileAttributes.ReparsePoint) != 0) skipped++;
+                            else if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                            else size += new FileInfo(entry).Length;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }
             }
-            catch { }
-            return 0;
+            return size;
         }
 
         public static long GetDirSize(string path)
@@ -504,7 +530,7 @@ namespace SoftcurseVaultCleaner
             return new CleanerService().CreateCleanupPlan(config).Targets
                 .Select(target => new JunkTarget
                 {
-                    Label = target.DisplayName,
+                    CatalogId = target.Id, Label = target.DisplayName,
                     FullPath = target.Path,
                     Note = target.Reason,
                     Safe = target.Risk == CleanupRisk.Low,

@@ -737,7 +737,7 @@
                                Foreground="#00FFFF" FontFamily="Consolas" FontWeight="Bold" FontSize="11" Margin="10,8"/>
 
                     <!-- I7: Disk usage visualization -->
-                    <Border Grid.Row="0" Margin="10,30,10,0" VerticalAlignment="Bottom">
+                    <Border Grid.Row="0" Margin="10,30,10,0" VerticalAlignment="Top">
                         <Grid Height="22" Margin="0,0,0,4">
                             <ProgressBar Minimum="0" Maximum="100" Value="{Binding DriveUsedPct, Mode=OneWay}"
                                          Background="#1a0000" Foreground="#00FFFF" Height="22"
@@ -747,7 +747,25 @@
                         </Grid>
                     </Border>
 
-                    <DataGrid Grid.Row="1" ItemsSource="{Binding TopFolders}">
+                    <StackPanel Grid.Row="0" Margin="10,60,10,0">
+                        <TextBlock Text="{Binding DriveOverview}" Foreground="#eeeeee" TextWrapping="Wrap"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,5">
+                            <Button Content="UP" Style="{StaticResource TechButton}" Command="{Binding ParentCommand}"/>
+                            <Button Content="EXPLORE FOLDER" Style="{StaticResource TechButton}" Margin="8,0" Command="{Binding BrowseCommand}" CommandParameter="{Binding SelectedItem.FullPath, ElementName=FolderGrid}"/>
+                            <Button Content="EXPORT" Style="{StaticResource TechButton}" Command="{Binding ExportReportCommand}"/>
+                            <TextBlock Text="Largest 20 entries by size" Foreground="#ccc" Margin="12,0"/>
+                        </StackPanel>
+                        <ItemsControl ItemsSource="{Binding Tiles}" Height="120" ClipToBounds="True">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><local:StorageMapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate><DataTemplate>
+                                <Button Background="#074047" BorderBrush="#00bbbb" Foreground="White" ClipToBounds="True" ToolTip="{Binding FullPath}"
+                                        Command="{Binding DataContext.BrowseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding FullPath}">
+                                    <StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SizeStr}"/></StackPanel>
+                                </Button>
+                            </DataTemplate></ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <DataGrid Grid.Row="1" x:Name="FolderGrid" ItemsSource="{Binding TopFolders}">
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
                                 <Setter Property="Background" Value="#050505"/>
@@ -852,7 +870,7 @@
                     </Grid.RowDefinitions>
 
                     <!-- Toolbar -->
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="10,6" Background="#050505">
+                    <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="10,6" Background="#050505">
                         <Button Content="🔄 Rescan" Style="{StaticResource TechButton}" FontSize="10" Padding="8,3" Margin="0,0,8,0"
                                 Command="{Binding RescanLargeCommand}"/>
                         <TextBlock Text="Drive: " Foreground="#888" FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"/>
@@ -860,6 +878,8 @@
                                   SelectedItem="{Binding SelectedDrive, Mode=TwoWay}"
                                   Style="{StaticResource TechComboBox}"
                                   Width="70" Margin="4,0,12,0"/>
+                        <TextBlock Text="Type " Foreground="#ddd"/>
+                        <TextBox Width="50" ToolTip="Extension, e.g. zip. Clear for all files." IsEnabled="{Binding IsNotScanning}" Text="{Binding ExtensionFilter, UpdateSourceTrigger=PropertyChanged}"/>
                         <TextBlock Text="Min size: " Foreground="#888" FontFamily="Consolas" FontSize="11" VerticalAlignment="Center"/>
                         <ComboBox SelectedItem="{Binding MinFileSizeLabel, Mode=TwoWay}"
                                   Style="{StaticResource TechComboBox}"
@@ -878,9 +898,9 @@
                         <Button Content="📁 Open in Explorer" Style="{StaticResource TechButton}" FontSize="10" Padding="8,3" Margin="12,0,2,0"
                                 Command="{Binding OpenFileLocationCommand}"
                                 CommandParameter="{Binding SelectedItem.Path, ElementName=dgLargeFiles}"/>
-                    </StackPanel>
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="1" x:Name="dgLargeFiles" ItemsSource="{Binding LargeFiles}">
+                    <DataGrid Grid.Row="1" x:Name="dgLargeFiles" ItemsSource="{Binding VisibleFiles}">
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
                                 <Setter Property="Background" Value="#050505"/>
@@ -1353,6 +1373,25 @@
                 </StackPanel>
             </Border>
 
+            <Border Background="#050505" BorderBrush="#333" BorderThickness="1" Padding="20" Margin="0,0,0,15">
+                <StackPanel>
+                    <TextBlock Text="CLEANUP PROFILES" Foreground="#00FFFF" FontWeight="Bold"/>
+                    <TextBlock Text="Profiles save the current Temp, Cache, Developer, Gaming and Dump selections plus the rules below." Foreground="#ddd" TextWrapping="Wrap" Margin="0,6"/>
+                    <StackPanel Orientation="Horizontal">
+                        <ComboBox IsEditable="True" Width="200" ItemsSource="{Binding ProfileNames}" Text="{Binding ProfileName, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Content="SAVE PROFILE" Command="{Binding SaveProfileCommand}" Style="{StaticResource TechButton}" Margin="8,0"/>
+                        <Button Content="LOAD PROFILE" Command="{Binding LoadProfileCommand}" Style="{StaticResource TechButton}"/>
+                    </StackPanel>
+                    <TextBlock Text="Exclude files and folders from cleaner and analyzer deletion. Enter one full path per line." Foreground="#ddd" Margin="0,10,0,4" TextWrapping="Wrap"/>
+                    <TextBox AcceptsReturn="True" Height="66" VerticalScrollBarVisibility="Auto" Text="{Binding ExclusionText, UpdateSourceTrigger=PropertyChanged}"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8">
+                        <TextBlock Text="Minimum days since last write (0 = all ages)" Foreground="#ddd" VerticalAlignment="Center"/>
+                        <TextBox Text="{Binding AgeText, UpdateSourceTrigger=PropertyChanged}" Width="65" Margin="8,0"/>
+                        <Button Content="APPLY RULES" Command="{Binding ApplyRulesCommand}" Style="{StaticResource TechButton}"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding RulesStatus}" Foreground="#00ffff" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
             <!-- Cleanup Defaults -->
             <Border Background="#050505" BorderBrush="#333" BorderThickness="1" Padding="20" Margin="0,0,0,15">
                 <StackPanel>

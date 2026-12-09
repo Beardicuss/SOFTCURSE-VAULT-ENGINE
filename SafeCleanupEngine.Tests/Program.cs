@@ -130,6 +130,24 @@ Directory.CreateDirectory(nestedDirectory);
 File.WriteAllBytes(Path.Combine(canonicalDirectory, "one.bin"), new byte[17]);
 File.WriteAllBytes(Path.Combine(nestedDirectory, "two.bin"), new byte[31]);
 
+var rules = new CleanupFilter(nestedDirectory, 7);
+string recentFixture = Path.Combine(canonicalDirectory, "one.bin");
+Assert(!rules.Allows(recentFixture, true), "protects files newer than the cutoff");
+File.SetLastWriteTimeUtc(recentFixture, DateTime.UtcNow.AddDays(-10));
+Assert(rules.Allows(recentFixture, true), "allows eligible old files");
+Assert(!rules.Allows(Path.Combine(nestedDirectory, "two.bin"), false), "protects descendants of excluded folders");
+Assert(rules.Allows(nestedDirectory + "-sibling", false), "exclusions respect folder boundaries");
+SafeCleanupEngine.Filter = rules;
+try
+{
+    var planPreview = new SafeCleanupEngine().Preview(DirectoryTarget("filtered", canonicalDirectory, CleanupTargetOrigin.BuiltIn));
+    Assert(planPreview.EstimatedBytes == 17, "preview excludes protected descendants");
+    var eligible = new List<string>();
+    SafeCleanupEngine.CollectPlainEntries(canonicalDirectory, eligible, new(), new(), CancellationToken.None);
+    Assert(eligible.SequenceEqual(new[] { recentFixture }), "execution and preview agree on eligible files");
+}
+finally { SafeCleanupEngine.Filter = new CleanupFilter("", 0); }
+
 var isolatedEngine = new SafeCleanupEngine(
     Array.Empty<string>(), fixtureRoot, _ => false,
     path => new FileInfo(path).Length,

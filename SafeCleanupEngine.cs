@@ -41,6 +41,33 @@ namespace SoftcurseVaultCleaner
         RecycleBin
     }
 
+    internal sealed class CleanupFilter
+    {
+        private readonly string[] excluded;
+        private readonly int days;
+        internal CleanupFilter(string paths, int minimumDays)
+        {
+            days = minimumDays;
+            excluded = (paths ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(Environment.ExpandEnvironmentVariables).Select(path =>
+                    Path.IsPathFullyQualified(path) && !path.Contains('*') && !path.Contains('?')
+                        ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
+                        : throw new ArgumentException("Enter one absolute path per line.")).ToArray();
+        }
+
+        internal bool Allows(string path, bool file)
+        {
+            if (days < 0) return false;
+            foreach (string root in excluded)
+                if (path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase)) return false;
+            if (!file || days == 0) return true;
+            try { return File.GetLastWriteTimeUtc(path) <= DateTime.UtcNow.AddDays(-days); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
     public sealed record CleanupTarget(
         string Id,
         string DisplayName,
@@ -120,6 +147,7 @@ namespace SoftcurseVaultCleaner
         private static extern int SHFileOperation(ref ShFileOpStruct operation);
         private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
         private readonly IReadOnlyList<string> _protectedRoots;
+        internal static volatile CleanupFilter Filter = new("", 0);
         private readonly string _approvedTemporaryRoot;
         private readonly Func<string, bool> _isReparsePoint;
         private readonly Func<string, long> _deleteFile;
@@ -278,6 +306,8 @@ namespace SoftcurseVaultCleaner
                 return (false, string.Empty, $"The cleanup path is invalid: {ex.Message}");
             }
 
+            if (!Filter.Allows(canonicalPath, target.Type == CleanupTargetType.File))
+                return (false, canonicalPath, "Excluded by cleanup settings or minimum file age.");
             string? root = Path.GetPathRoot(canonicalPath);
             if (string.IsNullOrWhiteSpace(root) || PathComparer.Equals(
                     Path.TrimEndingDirectorySeparator(root), canonicalPath))
@@ -441,6 +471,7 @@ namespace SoftcurseVaultCleaner
                         try
                         {
                             var attributes = File.GetAttributes(entry);
+                            if (!Filter.Allows(entry, (attributes & FileAttributes.Directory) == 0)) continue;
                             if ((attributes & FileAttributes.ReparsePoint) != 0)
                                 skipped.Add($"{Path.GetFileName(entry)}: link skipped");
                             else if ((attributes & FileAttributes.Directory) != 0)
@@ -497,6 +528,7 @@ namespace SoftcurseVaultCleaner
 
                 batch.RemoveAll(file =>
                 {
+                    if (!Filter.Allows(file, true)) return true;
                     if (IsPlainPath(file, false))
                     {
                         if (!IsLockedAgainstDeletion(file)) return false;
@@ -699,13 +731,13 @@ namespace SoftcurseVaultCleaner
                         continue;
                     foreach (string file in Directory.EnumerateFiles(directory))
                     {
-                        if (_isReparsePoint(file))
+                        if (_isReparsePoint(file) || !Filter.Allows(file, true))
                             continue;
                         total += new FileInfo(file).Length;
                     }
                     foreach (string child in Directory.EnumerateDirectories(directory))
                     {
-                        if (_isReparsePoint(child))
+                        if (_isReparsePoint(child) || !Filter.Allows(child, false))
                             continue;
                         pending.Push(child);
                     }

@@ -142,6 +142,7 @@ namespace SoftcurseVaultCleaner
                 }) AddDirectory($"cache:driver:{path}", "Driver cache", path, "Graphics driver cache", "Drivers");
 
                 AddChromiumCaches("Chrome", Path.Combine(local, "Google", "Chrome", "User Data"));
+                AddChromiumCaches("Vivaldi", Path.Combine(local, "Vivaldi", "User Data"));
                 AddChromiumCaches("Edge", Path.Combine(local, "Microsoft", "Edge", "User Data"));
                 AddChromiumCaches("Brave", Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"));
                 AddDirectory("cache:inet", "Windows Internet cache", Path.Combine(local, "Microsoft", "Windows", "INetCache"),
@@ -161,7 +162,7 @@ namespace SoftcurseVaultCleaner
             if (config.CleanDevTools)
                 foreach (string path in new[]
                 {
-                    Path.Combine(roaming, "npm-cache"), Path.Combine(local, "Yarn", "Cache"),
+                    Path.Combine(local, "npm-cache", "_cacache"), Path.Combine(roaming, "npm-cache"), Path.Combine(local, "Yarn", "Cache"),
                     Path.Combine(profile, ".nuget", "packages"), Path.Combine(profile, ".gradle", "caches"),
                     Path.Combine(profile, ".m2", "repository")
                 }) AddDirectory($"dev:{path}", "Developer cache", path, "Developer dependency/cache data", "Developer", CleanupRisk.Moderate);
@@ -180,6 +181,7 @@ namespace SoftcurseVaultCleaner
                     ("Slack cache", Path.Combine(roaming, "Slack", "Cache")),
                     ("Slack code cache", Path.Combine(roaming, "Slack", "Code Cache")),
                     ("Slack GPU cache", Path.Combine(roaming, "Slack", "GPUCache")),
+                    ("EA launcher web cache", Path.Combine(local, "Electronic Arts", "EA Desktop", "CEF", "Cache")),
                     ("Battle.net cache", Path.Combine(local, "Battle.net", "Cache")),
                     ("Steam HTML cache", Path.Combine(local, "Steam", "htmlcache")),
                     ("Steam app HTTP cache", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam", "appcache", "httpcache"))

@@ -23,6 +23,64 @@ namespace SoftcurseVaultCleaner
 
         // ── Services ────────────────────────────────────────────────────
         public AppSettings Settings => AppSettings.Instance;
+        public ObservableCollection<string> ProfileNames { get; } = new();
+        public string ProfileName { get; set; } = "";
+        public string ExclusionText { get; set; }
+        public string AgeText { get; set; }
+        public string RulesStatus { get; private set; }
+        public ICommand ApplyRulesCommand { get; }
+        public ICommand SaveProfileCommand { get; }
+        public ICommand LoadProfileCommand { get; }
+
+        private void LoadProfile()
+        {
+            if (IsCleaning || DiskAnalyzer.IsScanning) return;
+            if (!Settings.Profiles.TryGetValue(ProfileName?.Trim() ?? "", out var profile) || profile == null)
+            {
+                RulesStatus = "Select a saved profile first.";
+                OnPropertyChanged(nameof(RulesStatus));
+                return;
+            }
+            ExclusionText = profile.Exclusions;
+            AgeText = profile.Days.ToString();
+            OnPropertyChanged(nameof(ExclusionText));
+            OnPropertyChanged(nameof(AgeText));
+            CleanTempFiles = profile.Temp;
+            CleanCache = profile.Cache;
+            CleanGaming = profile.Gaming;
+            CleanDevTools = profile.Tools;
+            CleanSystemDumps = profile.Dumps;
+            ApplyRules(false);
+        }
+
+        private void ApplyRules(bool saveProfile)
+        {
+            try
+            {
+                if (IsCleaning || DiskAnalyzer?.IsScanning == true) throw new ArgumentException("Wait for the current operation.");
+                if (!int.TryParse(AgeText, out int days) || days < 0 || days > 36500)
+                    throw new ArgumentException("Use 0 to 36500 days.");
+                var filter = new CleanupFilter(ExclusionText, days);
+                string name = ProfileName?.Trim() ?? "";
+                if (saveProfile && name.Length == 0) throw new ArgumentException("Name the profile first.");
+                Settings.Exclusions = ExclusionText;
+                Settings.MinimumDays = days;
+                SafeCleanupEngine.Filter = filter;
+                if (saveProfile)
+                {
+                    Settings.Profiles[name] = new(ExclusionText, days, CleanTempFiles, CleanCache, CleanDevTools, CleanGaming, CleanSystemDumps);
+                    if (!ProfileNames.Contains(name)) ProfileNames.Add(name);
+                }
+                DiskAnalyzer?.InvalidateResults();
+                RulesStatus = (DiskAnalyzer == null || Settings.Save()) ? "Rules applied. Rescan to refresh estimates." : "Applied for this session. Settings could not be saved.";
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                RulesStatus = ex.Message;
+                if (DiskAnalyzer == null) SafeCleanupEngine.Filter = new CleanupFilter("", -1);
+            }
+            OnPropertyChanged(nameof(RulesStatus));
+        }
         // ── Update state ────────────────────────────────────────────────
         public bool SupportsInAppUpdates => UpdateTrust.IsConfigured;
         private string _updateStatus = UpdateTrust.IsConfigured ? "" : "Get installer updates from the project's GitHub Releases page.";
@@ -88,6 +146,14 @@ namespace SoftcurseVaultCleaner
             _status = "STANDBY";
             _customFolders = new ObservableCollection<string>();
             Settings.ApplyPhase1SafetyMigration();
+            Settings.Profiles ??= new();
+            foreach (string name in Settings.Profiles.Keys) ProfileNames.Add(name);
+            ExclusionText = Settings.Exclusions;
+            AgeText = Settings.MinimumDays.ToString();
+            ApplyRules(false);
+            SaveProfileCommand = new RelayCommand(() => ApplyRules(true));
+            ApplyRulesCommand = new RelayCommand(() => ApplyRules(false));
+            LoadProfileCommand = new RelayCommand(LoadProfile);
             DiskAnalyzer = new DiskAnalyzerViewModel { QueueFile = QueueFile };
             AutoTune = new AutoTuneViewModel();
             // Wire "Send to Vault" callback: adds paths into CustomFolders list
@@ -475,6 +541,7 @@ namespace SoftcurseVaultCleaner
                 SpaceFreed = $"Moved: {freedMB:N0} MB";
 
             IsCleaning = false;
+            if (!DiskAnalyzer.IsScanning) DiskAnalyzer.InvalidateResults();
             Status = _cleanerService.CompletionStatus;
         }
 

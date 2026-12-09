@@ -14,6 +14,10 @@ namespace SoftcurseVaultCleaner
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SoftcurseVaultCleaner");
         private static readonly string SettingsFile = Path.Combine(SettingsDir, "settings.json");
 
+        public sealed record Profile(string Exclusions, int Days, bool Temp, bool Cache, bool Tools, bool Gaming, bool Dumps);
+        public System.Collections.Generic.Dictionary<string, Profile> Profiles { get; set; } = new();
+        public string Exclusions { get; set; } = "";
+        public int MinimumDays { get; set; }
         private static AppSettings _instance;
         public static AppSettings Instance => _instance ??= Load();
 
@@ -160,16 +164,19 @@ namespace SoftcurseVaultCleaner
             }
         }
 
-        public void Save()
+        public bool Save()
         {
             try
             {
                 Directory.CreateDirectory(SettingsDir);
                 var options = new JsonSerializerOptions { WriteIndented = true };
                 string json = JsonSerializer.Serialize(this, options);
-                File.WriteAllText(SettingsFile, json);
+                string temporary = SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temporary, json);
+                File.Move(temporary, SettingsFile, true);
             }
-            catch { /* non-critical — settings just won't persist */ }
+            catch { return false; }
+            return true;
         }
 
         public void Reset()
@@ -217,7 +224,7 @@ namespace SoftcurseVaultCleaner
         private void OnChanged([System.Runtime.CompilerServices.CallerMemberName] string prop = null)
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
-            Save(); // auto-persist on every change
+            if (ReferenceEquals(this, _instance)) Save();
         }
     }
 }
