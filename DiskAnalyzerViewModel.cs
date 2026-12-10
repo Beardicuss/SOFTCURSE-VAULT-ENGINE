@@ -52,11 +52,27 @@ namespace SoftcurseVaultCleaner
         private string _progCountStr   = "–";
 
         // ── Public properties ──────────────────────────────────────────────
+        private readonly Stopwatch _elapsed = new();
+        private readonly System.Windows.Threading.DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
+        public string ElapsedText => $"Elapsed {(int)_elapsed.Elapsed.TotalMinutes:00}:{_elapsed.Elapsed.Seconds:00}";
+
         public bool   IsScanning
         {
             get => _isScanning;
             set
             {
+                if (_isScanning == value) return;
+                if (value)
+                {
+                    _elapsed.Restart();
+                    _tick.Start();
+                }
+                else
+                {
+                    _elapsed.Stop();
+                    _tick.Stop();
+                }
+                RaisePC(nameof(ElapsedText));
                 _isScanning = value; RaisePC(nameof(IsScanning)); RaisePC(nameof(IsNotScanning));
                 Raise(ScanCommand); Raise(CancelScanCommand); Raise(DupScanCommand);
                 Raise(RefreshDrivesCommand);
@@ -104,6 +120,8 @@ namespace SoftcurseVaultCleaner
                     ClearAll();
                     Progress = 0;
                     Status = $"Ready to scan {value}";
+                    _elapsed.Reset();
+                    RaisePC(nameof(ElapsedText));
                     _selectedDrive = value;
                 }
                 RaisePC(nameof(SelectedDrive));
@@ -217,6 +235,7 @@ namespace SoftcurseVaultCleaner
         // ── Constructor ────────────────────────────────────────────────────
         public DiskAnalyzerViewModel()
         {
+            _tick.Tick += (_, _) => RaisePC(nameof(ElapsedText));
             DupRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             BrowseCommand = new RelayCommand<string>(BrowseFolder);
@@ -679,7 +698,7 @@ namespace SoftcurseVaultCleaner
                     try
                     {
                         var volume = new System.IO.DriveInfo(root);
-                        summaries.Add($"{root} {SizeFormatter.Format(volume.AvailableFreeSpace)} free of {SizeFormatter.Format(volume.TotalSize)}");
+                        summaries.Add($"{root} {SizeFormatter.Format(volume.TotalFreeSpace)} free of {SizeFormatter.Format(volume.TotalSize)}");
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { summaries.Add($"{root} unavailable"); }
                 }
@@ -687,7 +706,7 @@ namespace SoftcurseVaultCleaner
                 RaisePC(nameof(DriveOverview));
                 string drive = _selectedDrive;
                 var d = new System.IO.DriveInfo(drive);
-                double free  = d.AvailableFreeSpace / 1073741824.0;
+                double free  = d.TotalFreeSpace / 1073741824.0;
                 double total = d.TotalSize          / 1073741824.0;
                 double pct   = (total - free) / total * 100;
                 DriveInfo = $"{drive.TrimEnd('\\')}   {free:F1} GB FREE  /  {total:F1} GB TOTAL   ({pct:F1}% USED)";
@@ -762,6 +781,7 @@ namespace SoftcurseVaultCleaner
                 });
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Rescan cancelled."); }
+            catch (Exception ex) { Status = ex.Message; }
             finally { Dispatch(() => IsScanning = false); }
         }
 
@@ -792,6 +812,7 @@ namespace SoftcurseVaultCleaner
                 });
             }
             catch (OperationCanceledException) { Dispatch(() => Status = "Rescan cancelled."); }
+            catch (Exception ex) { Status = ex.Message; }
             finally { Dispatch(() => IsScanning = false); }
         }
 
@@ -823,7 +844,8 @@ namespace SoftcurseVaultCleaner
             // Drive info
             sb.AppendLine($"Drive: {DriveInfo}");
             sb.AppendLine(DriveOverview);
-            sb.AppendLine($"Folder: {OverviewTitle}");
+            sb.AppendLine(ElapsedText);
+            sb.AppendLine($"Folder: {OverviewTitle} (allocated sizes, hard links counted once per view)");
             foreach (var row in TopFolders) sb.AppendLine($"{row.FullPath}  {row.SizeStr}  {row.Note}");
             sb.AppendLine();
 

@@ -11,6 +11,15 @@ namespace SoftcurseVaultCleaner
 {
     public partial class MainWindow : Window
     {
+        private void StorageTileSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (sender is Button { Content: StackPanel label })
+            {
+                label.Visibility = e.NewSize.Width >= 96 && e.NewSize.Height >= 44
+                    ? Visibility.Visible : Visibility.Hidden;
+            }
+        }
+
         // Log directory uses %LOCALAPPDATA% instead of hardcoded D: drive
         private readonly string logDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

@@ -148,11 +148,36 @@ try
 }
 finally { SafeCleanupEngine.Filter = new CleanupFilter("", 0); }
 
-Assert(DiskAnalyzerService.MeasureOverview(canonicalDirectory, CancellationToken.None, out int missed) == 48 && missed == 0,
-    "overview counts nested file lengths from enumeration");
+var allocation = new DiskAnalyzerService.AllocationTally(new HashSet<long>());
+allocation.Add(new("first", 55, 4096, FileAttributes.Normal), "first");
+allocation.Add(new("second", 55, 4096, FileAttributes.Normal), "second");
+allocation.Add(new("link", 56, 4096, FileAttributes.ReparsePoint), "link");
+Assert(allocation.Bytes == 4096 && allocation.Repeated == 1 && allocation.Links == 1,
+    "counts allocated bytes once per file identity and skips links");
+string linkFixture = Directory.CreateDirectory(Path.Combine(fixtureRoot, "allocation-links")).FullName;
+string allocatedFile = Path.Combine(linkFixture, "original.bin");
+File.WriteAllBytes(allocatedFile, RandomNumberGenerator.GetBytes(8192));
+var linkSetup = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "fsutil.exe"))
+{
+    UseShellExecute = false, CreateNoWindow = true,
+    ArgumentList = { "hardlink", "create", Path.Combine(linkFixture, "alias.bin"), allocatedFile }
+};
+using (var linkProcess = System.Diagnostics.Process.Start(linkSetup))
+{
+    linkProcess.WaitForExit();
+    if (linkProcess.ExitCode != 0) throw new IOException("Could not create hard link fixture.");
+}
+var linkEntries = DiskAnalyzerService.ReadAllocation(linkFixture, CancellationToken.None).ToArray();
+var actualTally = new DiskAnalyzerService.AllocationTally(new HashSet<long>());
+foreach (var entry in linkEntries) actualTally.Add(entry, Path.Combine(linkFixture, entry.Name));
+Assert(linkEntries.Length == 2 && actualTally.Repeated == 1 && actualTally.Bytes > 0 &&
+    actualTally.Bytes == linkEntries[0].Allocated, "real Windows hard links count once in allocated storage");
+var entries = DiskAnalyzerService.ReadAllocation(canonicalDirectory, CancellationToken.None).ToList();
+Assert(entries.Any(e => e.Name == "one.bin") && entries.Any(e => e.Name == "nested"),
+    "reads actual Windows directory metadata");
 try
 {
-    DiskAnalyzerService.MeasureOverview(canonicalDirectory, new CancellationToken(true), out _);
+    _ = DiskAnalyzerService.ReadAllocation(canonicalDirectory, new CancellationToken(true)).ToList();
     Assert(false, "overview observes cancellation");
 }
 catch (OperationCanceledException) { Assert(true, "overview observes cancellation"); }

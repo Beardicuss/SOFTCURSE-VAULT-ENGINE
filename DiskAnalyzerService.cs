@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -50,6 +52,7 @@ namespace SoftcurseVaultCleaner
         public long   Size     { get; set; }
         public string SizeStr  => SizeFormatter.Format(Size);
         public string PctStr   { get; set; }
+        public string TileHint => $"{FullPath}\n{SizeStr} allocated\n{Note}";
         public string Note     { get; set; }
     }
 
@@ -331,45 +334,142 @@ namespace SoftcurseVaultCleaner
         internal List<FolderSizeResult> ScanTopFolders(string rootDrive, Action<string> Status, CancellationToken token, Action<int> progress = null, Action<FolderSizeResult> onFolder = null)
         {
             var results = new List<FolderSizeResult>();
-            long driveTotal = 1;
-            try { driveTotal = new DriveInfo(Path.GetPathRoot(rootDrive)).TotalSize; } catch { }
-
-            var notes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            var seen = new HashSet<long>();
+            long capacity = new DriveInfo(Path.GetPathRoot(rootDrive)).TotalSize;
+            var entries = ReadAllocation(rootDrive, token).Where(x => !x.Name.StartsWith("$")).OrderBy(x => x.Name).ToList();
+            foreach (var entry in entries)
             {
-                ["Windows"]             = "OS — use DISM to clean WinSxS",
-                ["Users"]               = "User data — check Downloads, Desktop, Videos",
-                ["Program Files"]       = "64-bit apps — uninstall unused via Settings",
-                ["Program Files (x86)"] = "32-bit apps — uninstall unused via Settings",
-                ["ProgramData"]         = "App data — grows silently, check with caution",
-                ["pagefile.sys"]        = "Virtual memory — resize in Settings, do NOT delete",
-                ["hiberfil.sys"]        = "Hibernate — run: powercfg -h off  to reclaim",
-                ["swapfile.sys"]        = "Modern app swap file",
-            };
-            try
-            {
-                var entries = Directory.GetFileSystemEntries(rootDrive)
-                    .Where(e => !System.IO.Path.GetFileName(e).StartsWith("$"))
-                    .OrderBy(e => e).ToList();
-                foreach (var entry in entries)
+                token.ThrowIfCancellationRequested();
+                string path = Path.Combine(rootDrive, entry.Name);
+                Status($"Sizing {path}");
+                var tally = new AllocationTally(seen);
+                tally.Add(entry, path);
+                tally.Walk(token, Status);
+                var row = new FolderSizeResult
                 {
-                    if (token.IsCancellationRequested) break;
-                    string name = System.IO.Path.GetFileName(entry);
-                    Status($"Sizing {entry}");
-                    long sz = MeasureOverview(entry, token, out int skipped, (files, bytes) =>
-                        Status($"Sizing {name} | {files:N0} files | {SizeFormatter.Format(bytes)}"));
-                    notes.TryGetValue(name, out string note);
-                    results.Add(new FolderSizeResult
-                    {
-                        Name = name, FullPath = entry, Size = sz,
-                        PctStr = $"{sz / (double)driveTotal * 100:F1}%", Note = skipped > 0 ? $"Partial: {skipped} inaccessible or linked entries" : note ?? ""
-                    });
-                    onFolder?.Invoke(results[^1]);
-                    progress?.Invoke(5 + 15 * results.Count / entries.Count);
+                    Name = entry.Name, FullPath = path, Size = tally.Bytes,
+                    PctStr = capacity > 0 ? $"{100.0 * tally.Bytes / capacity:F1}%" : "-",
+                    Note = tally.Note
+                };
+                results.Add(row);
+                onFolder?.Invoke(row);
+                progress?.Invoke(5 + 15 * results.Count / entries.Count);
+            }
+            return results.OrderByDescending(x => x.Size).ToList();
+        }
+
+        internal readonly record struct AllocationEntry(string Name, long Id, long Allocated, FileAttributes Attributes);
+
+        internal sealed class AllocationTally
+        {
+            private readonly HashSet<long> seen;
+            private readonly Stack<string> pending = new();
+            private long files;
+            internal long Bytes { get; private set; }
+            internal int Links { get; private set; }
+            internal int Unavailable { get; private set; }
+            internal int Repeated { get; private set; }
+            internal AllocationTally(HashSet<long> seenIds) => seen = seenIds;
+            internal string Note
+            {
+                get
+                {
+                    var parts = new List<string>();
+                    if (Unavailable > 0) parts.Add($"Partial: {Unavailable} unreadable folders");
+                    if (Links > 0) parts.Add($"{Links} links skipped");
+                    if (Repeated > 0) parts.Add($"{Repeated} hard links already counted");
+                    return string.Join(" · ", parts);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Status(ex.Message); }
-            results.Sort((a, b) => b.Size.CompareTo(a.Size));
-            return results;
+
+            internal void Add(AllocationEntry entry, string path)
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) Links++;
+                else if ((entry.Attributes & FileAttributes.Directory) != 0) pending.Push(path);
+                else if (entry.Id != 0 && !seen.Add(entry.Id)) Repeated++;
+                else
+                {
+                    Bytes += entry.Allocated;
+                    files++;
+                }
+            }
+
+            internal void Walk(CancellationToken token, Action<string> status)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                while (pending.TryPop(out var directory))
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        foreach (var item in ReadAllocation(directory, token))
+                        {
+                            Add(item, (item.Attributes & FileAttributes.Directory) != 0 ? Path.Combine(directory, item.Name) : null);
+                            if (timer.ElapsedMilliseconds >= 500)
+                            {
+                                status($"{files:N0} files | {SizeFormatter.Format(Bytes)} | {directory}");
+                                timer.Restart();
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Unavailable++; }
+                }
+            }
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateFileW", ExactSpelling = true)]
+        private static extern SafeFileHandle OpenDirectory(string path, uint access, FileShare share, IntPtr security,
+            FileMode mode, uint flags, IntPtr template);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, IntPtr buffer, uint size);
+
+        // FILE_ID_BOTH_DIR_INFO supplies file identity and allocated bytes in one directory read.
+        internal static IEnumerable<AllocationEntry> ReadAllocation(string directory, CancellationToken token)
+        {
+            const int fileIdBothDirectoryInfo = 10;
+            const int bufferLength = 65536;
+            const int nameOffset = 104;
+            const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+            token.ThrowIfCancellationRequested();
+            using var handle = OpenDirectory(directory, 1, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
+                FileMode.Open, backupSemantics | openReparsePoint, IntPtr.Zero);
+            if (handle.IsInvalid) throw new IOException(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message);
+            var buffer = Marshal.AllocHGlobal(bufferLength);
+            try
+            {
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!GetFileInformationByHandleEx(handle, fileIdBothDirectoryInfo, buffer, bufferLength))
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        if (error == 18 || error == 2) yield break;
+                        throw new IOException(new System.ComponentModel.Win32Exception(error).Message);
+                    }
+                    int offset = 0;
+                    while (true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var record = IntPtr.Add(buffer, offset);
+                        int next = Marshal.ReadInt32(record);
+                        int length = Marshal.ReadInt32(record, 60);
+                        if (length < 0 || length > bufferLength - offset - nameOffset || length % 2 != 0)
+                            throw new IOException("Invalid directory entry.");
+                        string name = Marshal.PtrToStringUni(record + nameOffset, length / 2);
+                        if (name != "." && name != "..")
+                            yield return new AllocationEntry(name, Marshal.ReadInt64(record, 96),
+                                Math.Max(0, Marshal.ReadInt64(record, 48)), (FileAttributes)Marshal.ReadInt32(record, 56));
+                        if (next == 0) break;
+                        if (next < nameOffset || next > bufferLength - offset - nameOffset)
+                            throw new IOException("Invalid directory entry offset.");
+                        offset += next;
+                    }
+                }
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
         }
 
         private List<LargeFileResult> ScanLargeFiles(string root, long minSize, CancellationToken token)
@@ -432,61 +532,6 @@ namespace SoftcurseVaultCleaner
                 catch { }
             }
             return results;
-        }
-
-        internal static long MeasureOverview(string path, CancellationToken token, out int skipped,
-            Action<long, long> report = null)
-        {
-            skipped = 0;
-            token.ThrowIfCancellationRequested();
-            if (File.Exists(path))
-            {
-                try
-                {
-                    if (SafeCleanupEngine.IsPlainPath(path, false)) return new FileInfo(path).Length;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                skipped++;
-                return 0;
-            }
-            if (!SafeCleanupEngine.IsPlainPath(path, true)) { skipped++; return 0; }
-            long size = 0;
-            long files = 0;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            var pending = new Stack<DirectoryInfo>();
-            pending.Push(new DirectoryInfo(path));
-            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, BufferSize = 65536 };
-            while (pending.TryPop(out var directory))
-            {
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    // Recheck the directory before descent. Child metadata comes from the enumeration.
-                    if ((File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0)
-                    {
-                        skipped++;
-                        continue;
-                    }
-                    foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
-                    {
-                        token.ThrowIfCancellationRequested();
-                        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) skipped++;
-                        else if (entry is DirectoryInfo child) pending.Push(child);
-                        else if (entry is FileInfo file)
-                        {
-                            size += file.Length;
-                            files++;
-                        }
-                        if (report != null && clock.ElapsedMilliseconds >= 500)
-                        {
-                            report(files, size);
-                            clock.Restart();
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; }
-            }
-            return size;
         }
 
         public static long GetDirSize(string path)

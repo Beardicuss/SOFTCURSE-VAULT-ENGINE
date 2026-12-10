@@ -599,6 +599,7 @@
                                   ToolTip="Choose which local disk the Deep Scan analyzes."/>
                         <Button Content="↻ REFRESH DISKS" Style="{StaticResource TechButton}"
                                 Command="{Binding RefreshDrivesCommand}" FontSize="9" Padding="7,3"/>
+                        <TextBlock Text="{Binding ElapsedText}" Foreground="#00FFFF" FontFamily="Consolas" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </StackPanel>
                     <TextBlock Text="{Binding DriveInfo}" Foreground="#00FFFF"
                                FontFamily="Consolas" FontSize="12" FontWeight="Bold"/>
@@ -753,14 +754,17 @@
                             <Button Content="UP" Style="{StaticResource TechButton}" Command="{Binding ParentCommand}"/>
                             <Button Content="EXPLORE FOLDER" Style="{StaticResource TechButton}" Margin="8,0" Command="{Binding BrowseCommand}" CommandParameter="{Binding SelectedItem.FullPath, ElementName=FolderGrid}"/>
                             <Button Content="EXPORT" Style="{StaticResource TechButton}" Command="{Binding ExportReportCommand}"/>
-                            <TextBlock Text="Largest 20 entries by size" Foreground="#ccc" Margin="12,0"/>
+                            <TextBlock Text="Top 20 by allocation · hard links counted once per view" Foreground="#ccc" Margin="12,0"/>
                         </StackPanel>
                         <ItemsControl ItemsSource="{Binding Tiles}" Height="120" ClipToBounds="True">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><local:StorageMapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate><DataTemplate>
-                                <Button Background="#074047" BorderBrush="#00bbbb" Foreground="White" ClipToBounds="True" ToolTip="{Binding FullPath}"
+                                <Button Background="#074047" BorderBrush="#00bbbb" Foreground="White" ClipToBounds="True" ToolTip="{Binding TileHint}" SizeChanged="StorageTileSizeChanged" HorizontalContentAlignment="Stretch"
                                         Command="{Binding DataContext.BrowseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding FullPath}">
-                                    <StackPanel><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SizeStr}"/></StackPanel>
+                                    <StackPanel Visibility="Hidden" IsHitTestVisible="False">
+                                        <TextBlock Text="{Binding Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding SizeStr}" TextAlignment="Center"/>
+                                    </StackPanel>
                                 </Button>
                             </DataTemplate></ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -774,9 +778,13 @@
                         </DataGrid.RowStyle>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="  Folder"      Binding="{Binding Name}"    Width="220" IsReadOnly="True"/>
-                            <DataGridTextColumn Header="Size"          Binding="{Binding SizeStr}" Width="100" IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Allocated"     Binding="{Binding SizeStr}" Width="100" IsReadOnly="True"/>
                             <DataGridTextColumn Header="% of Drive"    Binding="{Binding PctStr}"  Width="90"  IsReadOnly="True"/>
-                            <DataGridTextColumn Header="Note / Action" Binding="{Binding Note}"    Width="*"   IsReadOnly="True"/>
+                            <DataGridTextColumn Header="Coverage" Binding="{Binding Note}" Width="*" IsReadOnly="True">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="ToolTip" Value="{Binding Note}"/></Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
