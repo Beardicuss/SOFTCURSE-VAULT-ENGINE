@@ -120,10 +120,16 @@ namespace SoftcurseVaultCleaner
         internal static string ComputeSha256(string path, CancellationToken cancellationToken)
         {
             if (!SafeCleanupEngine.IsPlainPath(path, false)) throw new IOException("Unsafe or missing file.");
-            using var sha256 = SHA256.Create();
+
             using var stream = new FileStream(
                 path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920,
                 FileOptions.SequentialScan);
+            return ComputeSha256(stream, cancellationToken);
+        }
+
+        internal static string ComputeSha256(Stream stream, CancellationToken cancellationToken)
+        {
+            using var sha256 = SHA256.Create();
             byte[] buffer = new byte[81920];
             int bytesRead;
             while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)

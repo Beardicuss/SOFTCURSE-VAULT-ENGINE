@@ -265,8 +265,8 @@ namespace SoftcurseVaultCleaner
                             throw new IOException("Missing or unsafe duplicate.");
                         using var candidate = File.Open(row.FilePath, FileMode.Open, FileAccess.Read,
                             FileShare.Read | FileShare.Delete);
-                        if (DuplicateFileVerifier.ComputeSha256(keeper.FilePath, token) != keeper.Hash ||
-                            DuplicateFileVerifier.ComputeSha256(row.FilePath, token) != keeper.Hash)
+                        if (DuplicateFileVerifier.ComputeSha256(retained, token) != keeper.Hash ||
+                            DuplicateFileVerifier.ComputeSha256(candidate, token) != keeper.Hash)
                             throw new IOException("Duplicate group changed since scanning.");
                         var result = await _cleanupEngine.ExecuteAsync(new[] { target }, token);
                         results.AddRange(result.Items);
