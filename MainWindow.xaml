@@ -769,20 +769,47 @@
                             </DataTemplate></ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </StackPanel>
-                    <DataGrid Grid.Row="1" x:Name="FolderGrid" ItemsSource="{Binding TopFolders}">
-                        <DataGrid.RowStyle>
-                            <Style TargetType="DataGridRow">
-                                <Setter Property="Background" Value="#050505"/>
-                                <Setter Property="Foreground" Value="#cccccc"/>
+                    <DataGrid Grid.Row="1" x:Name="FolderGrid" ItemsSource="{Binding TopFolders}"
+                              IsReadOnly="True" CanUserAddRows="False" MinRowHeight="28" ColumnHeaderHeight="32"
+                              FontSize="13" Foreground="#E3ECEC" AlternatingRowBackground="#0B1415"
+                              GridLinesVisibility="All" VerticalGridLinesBrush="#243438" HorizontalGridLinesBrush="#17272A">
+                        <DataGrid.Resources>
+                            <Style x:Key="OverviewText" TargetType="TextBlock">
+                                <Setter Property="Margin" Value="9,3"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
                             </Style>
-                        </DataGrid.RowStyle>
+                            <Style x:Key="OverviewNumber" TargetType="TextBlock" BasedOn="{StaticResource OverviewText}">
+                                <Setter Property="TextAlignment" Value="Right"/>
+                            </Style>
+                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                <Setter Property="Background" Value="#102326"/>
+                                <Setter Property="FontSize" Value="12"/>
+                                <Setter Property="Padding" Value="9,4"/>
+                                <Setter Property="BorderBrush" Value="#345052"/>
+                            </Style>
+                            <Style x:Key="OverviewNumberHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                <Setter Property="HorizontalContentAlignment" Value="Right"/>
+                            </Style>
+                        </DataGrid.Resources>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="  Folder"      Binding="{Binding Name}"    Width="220" IsReadOnly="True"/>
-                            <DataGridTextColumn Header="Allocated"     Binding="{Binding SizeStr}" Width="100" IsReadOnly="True"/>
-                            <DataGridTextColumn Header="% of Drive"    Binding="{Binding PctStr}"  Width="90"  IsReadOnly="True"/>
-                            <DataGridTextColumn Header="Coverage" Binding="{Binding Note}" Width="*" IsReadOnly="True">
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.4*" MinWidth="140">
                                 <DataGridTextColumn.ElementStyle>
-                                    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="ToolTip" Value="{Binding Note}"/></Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource OverviewText}">
+                                        <Setter Property="ToolTip" Value="{Binding FullPath}"/>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Allocated" Binding="{Binding SizeStr}" SortMemberPath="Size" Width="110"
+                                                ElementStyle="{StaticResource OverviewNumber}" HeaderStyle="{StaticResource OverviewNumberHeader}"/>
+                            <DataGridTextColumn Header="% of drive" Binding="{Binding PctStr}" SortMemberPath="Size" Width="100"
+                                                ElementStyle="{StaticResource OverviewNumber}" HeaderStyle="{StaticResource OverviewNumberHeader}"/>
+                            <DataGridTextColumn Header="Coverage" Binding="{Binding Note}" Width="2*" MinWidth="160">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource OverviewText}">
+                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                        <Setter Property="ToolTip" Value="{Binding Note}"/>
+                                    </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
                         </DataGrid.Columns>
