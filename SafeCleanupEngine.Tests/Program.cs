@@ -53,6 +53,29 @@ void Assert(bool condition, string testName, string? detail = null)
 var pendingServicing = PrivilegedMaintenanceService.DescribeExitCode(-2146498554);
 Assert(!pendingServicing.Succeeded && pendingServicing.Message.Contains("pending servicing operations"),
     "explains the pending DISM operation reported by Windows");
+string runFixture = @"Software\SoftcurseStartupTest-" + Guid.NewGuid().ToString("N");
+try
+{
+    using var fixture = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(runFixture);
+    using var source = fixture.CreateSubKey("Source");
+    using var backup = fixture.CreateSubKey("Backup");
+    const string command = @"""%LOCALAPPDATA%\My App\app.exe"" --quiet";
+    source.SetValue("test", command, Microsoft.Win32.RegistryValueKind.ExpandString);
+    StartupRegistration.Move(source, backup, "test", command);
+    Assert(source.GetValue("test") == null, "disable removes only the backed-up fixture value");
+    source.SetValue("test", "another command");
+    try { StartupRegistration.Move(backup, source, "test", command); Assert(false, "restore refuses conflict"); }
+    catch (IOException) { Assert((string)source.GetValue("test") == "another command", "restore preserves conflicting startup entry"); }
+    source.DeleteValue("test");
+    StartupRegistration.Move(backup, source, "test", command);
+    Assert(source.GetValueKind("test") == Microsoft.Win32.RegistryValueKind.ExpandString &&
+        Equals(source.GetValue("test", null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames), command),
+        "restore retains exact command and expandable value type");
+    Assert(StartupRegistration.LocalExecutable(@"D:\My App\app.exe --quiet") == @"D:\My App\app.exe",
+        "parses an unquoted executable path containing spaces");
+}
+finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(runFixture, false); }
+
 var failedBin = new CleanerService
 {
     EmptyRecycleBinOverride = _ => Task.FromException(new IOException("exit code 1"))

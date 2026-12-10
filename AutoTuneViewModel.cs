@@ -21,6 +21,9 @@ namespace SoftcurseVaultCleaner
 
         public string Name { get; set; }
         public string Path { get; set; }
+        public bool Disabled { get; set; }
+        public string State => Disabled ? "Disabled" : "Registered";
+        public string Company { get; set; } = "Unknown";
         public string Location { get; set; } // "HKCU", "HKLM", "Startup Folder"
 
         // For deletion
@@ -73,17 +76,25 @@ namespace SoftcurseVaultCleaner
 
         // Commands
         public ICommand ScanStartupCommand { get; }
-        public ICommand DeleteSelectedStartupCommand { get; }
+        public ICommand ToggleCommand { get; }
         public ICommand ScanRegistryCommand { get; }
-        public ICommand FixSelectedRegistryCommand { get; }
-
+        public StartupProgItem SelectedStartup { get; set; }
+        private string _query = "";
+        public string Query
+        {
+            get => _query;
+            set { _query = value ?? ""; StartupView.Refresh(); }
+        }
+        public ICollectionView StartupView { get; }
         public AutoTuneViewModel()
         {
             ScanStartupCommand = new RelayCommand(async () => await ScanStartupAsync(), () => !IsScanning);
-            DeleteSelectedStartupCommand = new RelayCommand(() => DeleteSelectedStartup(), () => !IsScanning);
-            
+            StartupView = System.Windows.Data.CollectionViewSource.GetDefaultView(StartupItems);
+            StartupView.Filter = item => item is StartupProgItem row &&
+                $"{row.Name} {row.Path} {row.Company} {row.Location}".Contains(_query, StringComparison.OrdinalIgnoreCase);
+            ToggleCommand = new RelayCommand(async () => await ToggleAsync(), () => !IsScanning &&
+                SelectedStartup?.Location is "Current user · Run" or "Current user · Backup");
             ScanRegistryCommand = new RelayCommand(async () => await ScanRegistryAsync(), () => !IsScanning);
-            FixSelectedRegistryCommand = new RelayCommand(() => FixSelectedRegistry(), () => !IsScanning);
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -98,10 +109,13 @@ namespace SoftcurseVaultCleaner
             await Task.Run(() =>
             {
                 // 1. HKCU Run
-                ScanRegistryRunKey(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU");
+                ScanRegistryRunKey(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "Current user · Run");
+                ScanRegistryRunKey(Registry.CurrentUser, StartupRegistration.Backup, "Current user · Backup");
+                ScanRegistryRunKey(Registry.LocalMachine, StartupRegistration.Run, "All users · Run");
+                ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), "All users · Startup folder");
                 
                 // 2. User Startup Folder
-                ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "User Startup Folder");
+                ScanStartupFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Current user · Startup folder");
             });
 
             Status = $"Scanned {StartupItems.Count} startup programs.";
@@ -119,12 +133,18 @@ namespace SoftcurseVaultCleaner
                     {
                         foreach (string valueName in key.GetValueNames())
                         {
-                            string rawPath = key.GetValue(valueName)?.ToString() ?? "";
+                            if (key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string rawPath) continue;
+                            string executable = StartupRegistration.LocalExecutable(rawPath);
+                            string company = "Unknown";
+                            try { if (File.Exists(executable)) company = FileVersionInfo.GetVersionInfo(executable).CompanyName ?? "Unknown"; }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+
                             App.Current.Dispatcher.Invoke(() =>
                             {
                                 StartupItems.Add(new StartupProgItem
                                 {
                                     Name = valueName,
+                                    Company = company, Disabled = subKeyPath == StartupRegistration.Backup,
                                     Path = rawPath,
                                     Location = locationName,
                                     RegistryKey = $@"{root.Name}\{subKeyPath}",
@@ -164,46 +184,26 @@ namespace SoftcurseVaultCleaner
             catch { }
         }
 
-        private void DeleteSelectedStartup()
+        private async Task ToggleAsync()
         {
-            var toDelete = StartupItems.Where(i => i.IsChecked).ToList();
-            if (toDelete.Count == 0) return;
-
-            int deletedAccount = 0;
-            foreach (var item in toDelete)
+            var item = SelectedStartup;
+            if (item == null || item.Location is not ("Current user · Run" or "Current user · Backup")) return;
+            string action = item.Disabled ? "Restore" : "Disable";
+            if (System.Windows.MessageBox.Show($"{action} {item.Name} for the current account?\n\n{item.Path}",
+                "Startup Manager", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question,
+                System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes) return;
+            try
             {
-                try
-                {
-                    if (!string.IsNullOrEmpty(item.ShortcutPath) && File.Exists(item.ShortcutPath))
-                    {
-                        File.Delete(item.ShortcutPath);
-                        deletedAccount++;
-                        StartupItems.Remove(item);
-                    }
-                    else if (!string.IsNullOrEmpty(item.RegistryKey) && !string.IsNullOrEmpty(item.RegistryValueName))
-                    {
-                        string[] parts = item.RegistryKey.Split('\\', 2);
-                        if (parts[0] != Registry.CurrentUser.Name)
-                            continue;
-                        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(parts[1], true))
-                        {
-                            if (key != null)
-                            {
-                                key.DeleteValue(item.RegistryValueName, false);
-                                deletedAccount++;
-                                App.Current.Dispatcher.Invoke(() => StartupItems.Remove(item));
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex) { Debug.WriteLine($"Failed to delete startup {item.Name}: {ex.Message}"); }
+                using var source = Registry.CurrentUser.OpenSubKey(item.Disabled ? StartupRegistration.Backup : StartupRegistration.Run, true);
+                if (source == null) throw new IOException("The startup source is unavailable.");
+                using var destination = Registry.CurrentUser.CreateSubKey(item.Disabled ? StartupRegistration.Run : StartupRegistration.Backup);
+                StartupRegistration.Move(source, destination, item.Name, item.Path);
+                await ScanStartupAsync();
+                Status = $"{item.Name} {(item.Disabled ? "restored" : "disabled")} for the current account.";
             }
-            Status = $"Deleted {deletedAccount} startup items.";
+            catch (Exception ex) { Status = ex.Message; }
         }
 
-        // ═══════════════════════════════════════════════════════════════
-        //  REGISTRY SWEEPER (Orphaned File Paths)
-        // ═══════════════════════════════════════════════════════════════
         private async Task ScanRegistryAsync()
         {
             IsScanning = true;
@@ -221,6 +221,14 @@ namespace SoftcurseVaultCleaner
             CommandManager.InvalidateRequerySuggested();
         }
 
+        private static bool IsMissing(string path)
+        {
+            try { _ = File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        }
+
         private void ScanMissingPathsInKey(RegistryKey root, string subKeyPath, string typeName)
         {
             try
@@ -233,32 +241,10 @@ namespace SoftcurseVaultCleaner
                         {
                             if (valName == "LanguageChoice" || valName.Contains("@")) continue; // Skip non-paths
 
-                            // MUICache keys literally are the paths. Run keys have paths in the value.
-                            string possiblePath = valName; 
-                            if (typeName.Contains("Run Key"))
+                            string possiblePath = StartupRegistration.LocalExecutable(key.GetValue(valName) as string);
+                            if (possiblePath.Length > 0)
                             {
-                                possiblePath = key.GetValue(valName)?.ToString() ?? "";
-                                // Extract first quoted string or raw path
-                                if (possiblePath.StartsWith("\""))
-                                {
-                                    int end = possiblePath.IndexOf('\"', 1);
-                                    if (end > 0) possiblePath = possiblePath.Substring(1, end - 1);
-                                }
-                                else
-                                {
-                                    possiblePath = possiblePath.Split(' ')[0]; // crude space split
-                                }
-                            }
-
-                            if (!string.IsNullOrWhiteSpace(possiblePath) && (possiblePath.Contains(":\\") || possiblePath.Contains(":\\\\")))
-                            {
-                                // Remove trailing .FriendlyAppName if it's MUICache
-                                if (possiblePath.EndsWith(".FriendlyAppName"))
-                                    possiblePath = possiblePath.Replace(".FriendlyAppName", "");
-                                if (possiblePath.EndsWith(".ApplicationCompany"))
-                                    possiblePath = possiblePath.Replace(".ApplicationCompany", "");
-
-                                if (!File.Exists(possiblePath) && !Directory.Exists(possiblePath))
+                                if (IsMissing(possiblePath))
                                 {
                                     App.Current.Dispatcher.Invoke(() =>
                                     {
@@ -279,38 +265,6 @@ namespace SoftcurseVaultCleaner
             catch (Exception ex) { Debug.WriteLine($"Error scanning Registry {typeName}: {ex.Message}"); }
         }
 
-        private void FixSelectedRegistry()
-        {
-            var toFix = RegistryIssues.Where(i => i.IsChecked).ToList();
-            if (toFix.Count == 0) return;
-
-            int fixedCount = 0;
-            foreach (var item in toFix)
-            {
-                try
-                {
-                    string[] parts = item.RegistryKey.Split('\\', 2);
-                    if (parts[0] != Registry.CurrentUser.Name)
-                        continue;
-
-                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(parts[1], true))
-                    {
-                        if (key != null)
-                        {
-                            key.DeleteValue(item.RegistryValueName, false);
-                            fixedCount++;
-                            App.Current.Dispatcher.Invoke(() => RegistryIssues.Remove(item));
-                        }
-                    }
-                }
-                catch (Exception ex) { Debug.WriteLine($"Failed to fix registry key {item.RegistryValueName}: {ex.Message}"); }
-            }
-            Status = $"Fixed {fixedCount} invalid registry items.";
-        }
-
-        // ═══════════════════════════════════════════════════════════════
-        //  INotifyPropertyChanged
-        // ═══════════════════════════════════════════════════════════════
         public event PropertyChangedEventHandler PropertyChanged;
         protected void OnPropertyChanged(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
     }

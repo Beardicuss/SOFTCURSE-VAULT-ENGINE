@@ -10,6 +10,7 @@
     <Compile Include="..\DiskAnalyzerService.cs" Link="DiskAnalyzerService.cs" />
     <Compile Include="..\SafeCleanupEngine.cs" Link="SafeCleanupEngine.cs" />
     <Compile Include="..\DuplicateFileVerifier.cs" Link="DuplicateFileVerifier.cs" />
+    <Compile Include="..\StartupRegistration.cs" Link="StartupRegistration.cs" />
     <Compile Include="..\CleanerService.cs" Link="CleanerService.cs" />
     <Compile Include="..\PrivilegedMaintenanceService.cs" Link="PrivilegedMaintenanceService.cs" />
     <Compile Include="..\UpdateService.cs" Link="UpdateService.cs" />
