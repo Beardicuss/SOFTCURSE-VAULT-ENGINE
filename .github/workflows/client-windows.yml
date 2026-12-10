@@ -1,0 +1,33 @@
+name: Windows 11 client lifecycle
+on:
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Successful development installer run ID
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lifecycle:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify installer provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          if ($env:PACKAGE_RUN -notmatch '^[0-9]+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PACKAGE_RUN" | ConvertFrom-Json
+          if ($run.conclusion -ne 'success' -or $run.head_branch -ne 'main' -or $run.event -ne 'push' -or $run.path -ne '.github/workflows/unsigned-installer.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected installer source' }
+          gh run download $env:PACKAGE_RUN --name SoftcurseVaultCleaner-v1.0.0-development --dir artifacts/development-v1.0.0
+          if ($LASTEXITCODE) { throw 'Installer download failed' }
+      - name: Exercise x64 installer on Windows 11
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw 'Windows 11 client required' }
+          Write-Host "$($os.Caption) build $($os.BuildNumber), Windows directory $($os.WindowsDirectory)"
+          ./tests/Invoke-InstallerSmoke.ps1
