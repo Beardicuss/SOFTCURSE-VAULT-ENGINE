@@ -65,7 +65,7 @@ try
     Assert(source.GetValue("test") == null, "disable removes only the backed-up fixture value");
     source.SetValue("test", "another command");
     try { StartupRegistration.Move(backup, source, "test", command); Assert(false, "restore refuses conflict"); }
-    catch (IOException) { Assert((string)source.GetValue("test") == "another command", "restore preserves conflicting startup entry"); }
+    catch (IOException) { Assert(Equals(source.GetValue("test"), "another command"), "restore preserves conflicting startup entry"); }
     source.DeleteValue("test");
     StartupRegistration.Move(backup, source, "test", command);
     Assert(source.GetValueKind("test") == Microsoft.Win32.RegistryValueKind.ExpandString &&
@@ -185,7 +185,7 @@ var linkSetup = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment
     UseShellExecute = false, CreateNoWindow = true,
     ArgumentList = { "hardlink", "create", Path.Combine(linkFixture, "alias.bin"), allocatedFile }
 };
-using (var linkProcess = System.Diagnostics.Process.Start(linkSetup))
+using (var linkProcess = System.Diagnostics.Process.Start(linkSetup) ?? throw new IOException("Could not start hard-link fixture setup."))
 {
     linkProcess.WaitForExit();
     if (linkProcess.ExitCode != 0) throw new IOException("Could not create hard link fixture.");

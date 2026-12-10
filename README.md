@@ -17,7 +17,7 @@
   <a href="LICENSE">Apache-2.0 license</a>
 </p>
 
-Softcurse Vault Cleaner is a dark-neon WPF utility for reviewing and reclaiming storage on Windows. Version `1.0.0` combines a safety-focused cleanup engine, multi-drive disk analysis, duplicate and large-file discovery, and read-only startup and registry inspection.
+Softcurse Vault Cleaner is a dark-neon WPF utility for reviewing and reclaiming storage on Windows. Version `1.0.0` combines a safety-focused cleanup engine, multi-drive disk analysis, duplicate and large-file discovery, and reversible startup management and read-only registry inspection.
 
 ## Current features
 
@@ -37,18 +37,18 @@ Softcurse Vault Cleaner is a dark-neon WPF utility for reviewing and reclaiming 
 - Detects ready local fixed and removable drives.
 - Lets the user choose the disk to analyze and refresh the drive list.
 - Defaults to the Windows system drive without assuming it is `C:`.
-- Provides disk overview, cleanup suggestions, large-file discovery, exact duplicate detection, and report export.
+- Provides an allocated-space treemap, folder navigation, extension filters, cleanup suggestions, large-file discovery, exact duplicate detection, and report export.
 - Supports cancellation and tolerates inaccessible folders without stopping the entire scan.
 
 ### Startup Manager
 
 - Lists programs configured to start when the user signs in.
 - Reports inspected registry entries whose referenced executable path is missing.
-- Is currently inspection-only. Delete and repair controls remain disabled until backup, confirmation, and rollback are implemented.
+- Search by name, command, source, or company. Disable and restore current-user Run entries with a verified backup. Machine-wide entries and Startup folders are inspection-only.
 
 ### Settings and help
 
-- Saves general, cleanup-default, and log-appearance preferences per user.
+- Saves named cleanup profiles, path exclusions, minimum file age, and log preferences per user.
 - Exposes defaults for every current cleaner category.
 - Resets immediately to safe, opt-in defaults.
 - Includes an in-app FAQ covering cleanup safety, multi-drive analysis, Startup Manager, recovery, and troubleshooting.
@@ -111,7 +111,7 @@ Win11 Auto-Clean/
 ├── SafeCleanupEngine.cs            Path policy, validation, and safe deletion
 ├── DiskAnalyzerService.cs          Disk scanning and file analysis
 ├── DiskAnalyzerViewModel.cs        Multi-drive analyzer UI logic
-├── AutoTuneViewModel.cs            Read-only startup/registry inspection
+├── AutoTuneViewModel.cs            Startup management and registry inspection
 ├── PrivilegedMaintenanceHelper/    Allowlisted elevated maintenance helper
 ├── SafeCleanupEngine.Tests/        Automated safety and regression tests
 ├── installer/                      Inno Setup definition

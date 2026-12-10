@@ -1367,9 +1367,9 @@
                 <TextBlock TextWrapping="Wrap" Foreground="#888" FontFamily="Consolas" FontSize="10" Margin="20,5,0,10"
                     Text="Startup Manager lists programs configured to run at sign-in and reports registry entries whose referenced file path is missing. Current-user Run entries support disable and restore. Machine-wide entries, Startup folders and registry findings are inspection-only."/>
             </Expander>
-            <Expander Header="Why are Delete Checked and Fix Checked disabled?" Foreground="#ccc" FontFamily="Consolas" FontSize="11" Margin="0,2">
+            <Expander Header="How do I restore a startup entry?" Foreground="#ccc" FontFamily="Consolas" FontSize="11" Margin="0,2">
                 <TextBlock TextWrapping="Wrap" Foreground="#888" FontFamily="Consolas" FontSize="10" Margin="20,5,0,10"
-                    Text="Changing startup and registry entries safely requires a reviewed backup, confirmation, and rollback workflow. Until those protections are implemented, the controls remain disabled and the feature is inspection-only."/>
+                    Text="Scan Startup, select the disabled entry, and choose Disable / Restore. Check the command and confirm. If another entry already uses that name, restoration stops and keeps the backup."/>
             </Expander>
 
             <!-- Large Files -->
