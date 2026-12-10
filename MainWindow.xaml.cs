@@ -15,7 +15,7 @@ namespace SoftcurseVaultCleaner
         {
             if (sender is Button { Content: StackPanel label })
             {
-                label.Visibility = e.NewSize.Width >= 96 && e.NewSize.Height >= 44
+                label.Visibility = e.NewSize.Width >= 66 && e.NewSize.Height >= 40
                     ? Visibility.Visible : Visibility.Hidden;
             }
         }

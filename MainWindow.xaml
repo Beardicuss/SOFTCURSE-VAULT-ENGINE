@@ -756,11 +756,28 @@
                             <Button Content="EXPORT" Style="{StaticResource TechButton}" Command="{Binding ExportReportCommand}"/>
                             <TextBlock Text="Top 20 by allocation · hard links counted once per view" Foreground="#ccc" Margin="12,0"/>
                         </StackPanel>
-                        <ItemsControl ItemsSource="{Binding Tiles}" Height="120" ClipToBounds="True">
+                        <ItemsControl ItemsSource="{Binding Tiles}" Height="180" ClipToBounds="True">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><local:StorageMapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate><DataTemplate>
-                                <Button Background="#074047" BorderBrush="#00bbbb" Foreground="White" ClipToBounds="True" ToolTip="{Binding TileHint}" SizeChanged="StorageTileSizeChanged" HorizontalContentAlignment="Stretch"
+                                <Button Background="#074047" BorderBrush="#00bbbb" Foreground="White" ClipToBounds="True" Padding="4,2" SizeChanged="StorageTileSizeChanged" HorizontalContentAlignment="Stretch"
                                         Command="{Binding DataContext.BrowseCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding FullPath}">
+                                    <Button.ToolTip>
+                                        <ToolTip MaxWidth="320" Background="#102326" Foreground="#F3FFFF" BorderBrush="#488C90" Padding="8">
+                                            <TextBlock Text="{Binding TileHint}" TextWrapping="Wrap"/>
+                                        </ToolTip>
+                                    </Button.ToolTip>
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Tile" Background="{TemplateBinding Background}" BorderBrush="#419096"
+                                                    BorderThickness="0.5" Padding="{TemplateBinding Padding}" ClipToBounds="True">
+                                                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#105A60"/></Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="White"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
                                     <StackPanel Visibility="Hidden" IsHitTestVisible="False">
                                         <TextBlock Text="{Binding Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock Text="{Binding SizeStr}" TextAlignment="Center"/>
