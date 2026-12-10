@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace SoftcurseVaultCleaner
 {
-    public sealed record PrivilegedMaintenanceResult(bool Succeeded, bool Cancelled, string Message);
+    public sealed record PrivilegedMaintenanceResult(bool Succeeded, bool Cancelled, string Message, bool Deferred = false);
 
     public sealed class PrivilegedMaintenanceService
     {
@@ -17,7 +17,7 @@ namespace SoftcurseVaultCleaner
         {
             0 => new(true, false, "Windows component cleanup completed."),
             unchecked((int)0x800F0806) => new(false, false,
-                "Windows has pending servicing operations (DISM 0x800F0806). Retry component cleanup after they finish."),
+                "Windows has pending servicing operations (DISM 0x800F0806). Retry component cleanup after they finish.", Deferred: true),
             _ => new(false, false, $"The maintenance helper exited with code {code} (0x{code:X8}).")
         };
 

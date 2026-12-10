@@ -244,7 +244,7 @@ namespace SoftcurseVaultCleaner
                 statusCb?.Invoke($"Preparing recoverable deletion: {System.IO.Path.GetFileName(row.FilePath)}…");
 
             var keepers = rows.Where(row => row.IsHeader).ToDictionary(row => row.GroupId);
-            return await Task.Run(async () =>
+            return await Task.Run(() =>
             {
                 var results = new List<CleanupItemResult>();
                 foreach (var row in selected)
@@ -263,13 +263,19 @@ namespace SoftcurseVaultCleaner
                         using var retained = File.Open(keeper.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                         if (!SafeCleanupEngine.IsPlainPath(row.FilePath, false))
                             throw new IOException("Missing or unsafe duplicate.");
-                        using var candidate = File.Open(row.FilePath, FileMode.Open, FileAccess.Read,
-                            FileShare.Read | FileShare.Delete);
-                        if (DuplicateFileVerifier.ComputeSha256(retained, token) != keeper.Hash ||
-                            DuplicateFileVerifier.ComputeSha256(candidate, token) != keeper.Hash)
+                        if (DuplicateFileVerifier.ComputeSha256(retained, token) != keeper.Hash)
                             throw new IOException("Duplicate group changed since scanning.");
-                        var result = await _cleanupEngine.ExecuteAsync(new[] { target }, token);
-                        results.AddRange(result.Items);
+                        long size = 0;
+                        _cleanupEngine.RecycleVerifiedFile(target, handle =>
+                        {
+                            using var borrowed = new SafeFileHandle(handle.DangerousGetHandle(), ownsHandle: false);
+                            using var candidate = new FileStream(borrowed, FileAccess.Read);
+                            if (DuplicateFileVerifier.ComputeSha256(candidate, token) != keeper.Hash)
+                                throw new IOException("Duplicate group changed since scanning.");
+                            size = candidate.Length;
+                        });
+                        results.Add(new CleanupItemResult(target, row.FilePath, true, false, size,
+                            "Moved to the Recycle Bin."));
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {

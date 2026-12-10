@@ -6,6 +6,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -271,6 +273,10 @@ namespace SoftcurseVaultCleaner
                         target, validation.CanonicalPath, true, false, ex.BytesFreed,
                         ex.Message, HadPartialFailure: true));
                 }
+                catch (BusyCleanupFileException ex)
+                {
+                    results.Add(new CleanupItemResult(target, validation.CanonicalPath, false, true, 0, ex.Message));
+                }
                 catch (Exception ex)
                 {
                     results.Add(new CleanupItemResult(
@@ -308,6 +314,9 @@ namespace SoftcurseVaultCleaner
 
             if (!Filter.Allows(canonicalPath, target.Type == CleanupTargetType.File))
                 return (false, canonicalPath, "Excluded by cleanup settings or minimum file age.");
+            if (canonicalPath.Split(Path.DirectorySeparatorChar).Any(IsRecycleStagingName))
+                return (false, canonicalPath, "This path contains files awaiting recycle recovery.");
+
             string? root = Path.GetPathRoot(canonicalPath);
             if (string.IsNullOrWhiteSpace(root) || PathComparer.Equals(
                     Path.TrimEndingDirectorySeparator(root), canonicalPath))
@@ -359,25 +368,32 @@ namespace SoftcurseVaultCleaner
             return (true, canonicalPath, "Allowed; deletion will use the Recycle Bin.");
         }
 
+        internal const string BusyFileMessage = "The file is in use.";
+        private sealed class BusyCleanupFileException() : IOException(BusyFileMessage);
         private static long DeleteFileRecoverably(string path)
         {
-            if (!File.Exists(path)) return 0;
-            EnsureNotReparsePoint(path);
-            long size = new FileInfo(path).Length;
-            MoveToRecycleBinWithoutUi(path);
-            return File.Exists(path) ? 0 : size;
+            long size = 0;
+            RecycleFile(path, file => size = RandomAccess.GetLength(file));
+            return size;
         }
 
-        private static void MoveToRecycleBinWithoutUi(string path)
+        internal void RecycleVerifiedFile(CleanupTarget target, Action<SafeFileHandle> verify)
+        {
+            var validation = Validate(target);
+            if (!validation.IsAllowed) throw new IOException(validation.Message);
+            RecycleFile(validation.CanonicalPath, verify);
+        }
+
+        private static void RecycleFile(string path, Action<SafeFileHandle>? verify = null)
         {
             const int SharingViolation = 0x20;
             const int LockViolation = 0x21;
             if (!IsPlainPath(path, false)) throw new IOException("File path changed or became inaccessible.");
-            int result = MovePathsToRecycleBinWithoutUi(new[] { path }, out bool aborted);
+            int result = MovePathsToRecycleBinWithoutUi(new[] { path }, out bool aborted, verify: verify);
             if (result == 0 && !aborted) return;
 
             if (result is SharingViolation or LockViolation)
-                throw new IOException("The item is in use by another process and was left untouched.");
+                throw new BusyCleanupFileException();
             if (result == 0x7C)
                 throw new IOException("The item changed or became unavailable while cleanup was running.");
             if (aborted)
@@ -420,27 +436,62 @@ namespace SoftcurseVaultCleaner
 
         private static int MovePathsToRecycleBinWithoutUi(
             IReadOnlyList<string> paths,
-            out bool aborted)
+            out bool aborted, List<string>? skipped = null, List<string>? submitted = null,
+            Action<SafeFileHandle>? verify = null)
         {
+            var accepted = new Dictionary<string, string>(PathComparer);
             using var parents = new PinnedDirectories();
-            foreach (string path in paths)
+            try
             {
-                parents.PinFile(path);
-                if (!IsPlainPath(path, false) || !Filter.Allows(path, true))
-                    throw new IOException("Cleanup path changed before recycling.");
+                foreach (string path in paths)
+                {
+                    try
+                    {
+                        using var file = parents.PinFile(path);
+                        if (!IsPlainPath(path, false) || !Filter.Allows(path, true))
+                            throw new IOException("Cleanup path changed before recycling.");
+                        verify?.Invoke(file);
+                        accepted.Add(path, parents.StageFile(file, path));
+                    }
+                    catch (Exception ex) when (skipped != null && ex is (IOException or UnauthorizedAccessException))
+                    {
+                        skipped.Add($"{Path.GetFileName(path)}: {ex.Message}");
+                    }
+                }
+                aborted = false;
+                if (accepted.Count == 0) return 0;
+                // Shell receives only private staging paths. A new file at a source path is never submitted.
+                var operation = new ShFileOpStruct
+                {
+                    Function = FoDelete,
+                    From = BuildShellPathList(accepted.Values),
+                    To = null,
+                    Flags = FofSilent | FofNoConfirmation | FofAllowUndo |
+                            FofNoConfirmMkdir | FofNoErrorUi,
+                    ProgressTitle = null
+                };
+                submitted?.AddRange(accepted.Keys);
+                int result = SHFileOperation(ref operation);
+                aborted = operation.AnyOperationsAborted;
+                return result;
             }
-            var operation = new ShFileOpStruct
+            finally
             {
-                Function = FoDelete,
-                From = BuildShellPathList(paths),
-                To = null,
-                Flags = FofSilent | FofNoConfirmation | FofAllowUndo |
-                        FofNoConfirmMkdir | FofNoErrorUi,
-                ProgressTitle = null
-            };
-            int result = SHFileOperation(ref operation);
-            aborted = operation.AnyOperationsAborted;
-            return result;
+                var recoveryPaths = new List<string>();
+                foreach (var entry in accepted)
+                {
+                    if (File.Exists(entry.Value))
+                    {
+                        try { parents.RestoreStagedFile(entry.Value, entry.Key); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            recoveryPaths.Add(entry.Value);
+                        }
+                    }
+                }
+                if (recoveryPaths.Count != 0)
+                    throw new IOException("Restore the staged files from: " + string.Join(", ", recoveryPaths));
+            }
         }
 
         // Pin from the volume root down. Deny delete/write sharing so an ancestor
@@ -449,12 +500,12 @@ namespace SoftcurseVaultCleaner
         {
             private readonly Dictionary<string, Microsoft.Win32.SafeHandles.SafeFileHandle> handles = new(PathComparer);
 
-            internal void Pin(string directory)
+            internal void Pin(string directory, FileShare share = FileShare.Read)
             {
                 if (handles.ContainsKey(directory)) return;
                 string? parent = Path.GetDirectoryName(directory);
                 if (parent != null) Pin(parent);
-                var handle = OpenForDeleteCheck(directory, 0x81, FileShare.Read, IntPtr.Zero,
+                var handle = OpenForDeleteCheck(directory, 0x81, share, IntPtr.Zero,
                     FileMode.Open, 0x02000000 | 0x00200000, IntPtr.Zero);
                 if (handle.IsInvalid)
                 {
@@ -465,25 +516,133 @@ namespace SoftcurseVaultCleaner
                 EnsureNotReparsePoint(directory);
             }
 
-            internal void PinFile(string path)
+            internal SafeFileHandle PinFile(string path)
             {
-                Pin(Path.GetDirectoryName(path) ?? throw new IOException("Missing parent directory."));
-                // Shell requires delete sharing. Deny writers and open the link itself.
-                var handle = OpenForDeleteCheck(path, 0x80 | 1, FileShare.Read | FileShare.Delete,
+                Pin(Path.GetDirectoryName(path) ?? throw new IOException("Missing parent directory."), FileShare.ReadWrite);
+                // Hold DELETE access and deny competing rename or write handles.
+                var handle = OpenForDeleteCheck(path, 0x10081, FileShare.Read,
                     IntPtr.Zero, FileMode.Open, 0x00200000, IntPtr.Zero);
                 if (handle.IsInvalid)
                 {
+                    int error = Marshal.GetLastWin32Error();
                     handle.Dispose();
-                    throw new IOException("File changed or is busy.");
+                    if (error is 32 or 33) throw new BusyCleanupFileException();
+                    throw new IOException("File changed or is inaccessible.", new System.ComponentModel.Win32Exception(error));
                 }
-                handles.Add(path, handle);
-                EnsureNotReparsePoint(path);
+                return handle;
+            }
+
+            private readonly List<DirectoryInfo> stagingDirectories = new();
+
+            internal void RestoreStagedFile(string staged, string original)
+            {
+                using var file = PinFile(staged);
+                EnsureNotReparsePoint(staged);
+                RenameOpenFile(file, original);
+            }
+            internal string StageFile(SafeFileHandle file, string original)
+            {
+                var stage = CreateStagingDirectory(original);
+                string destination = Path.Combine(stage.FullName, Path.GetFileName(original));
+                RenameOpenFile(file, destination);
+                return destination;
+            }
+
+            internal DirectoryInfo CreateStagingDirectory(string original)
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                var security = new DirectorySecurity();
+                security.SetAccessRuleProtection(true, false);
+                foreach (var sid in new[] { identity.User!, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+                    security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None, AccessControlType.Allow));
+
+                var stage = new DirectoryInfo(Path.Combine(Path.GetDirectoryName(original)!,
+                    ".softcurse-recycle-" + Guid.NewGuid().ToString("N")));
+                stage.Create(security);
+                stagingDirectories.Add(stage);
+                Pin(stage.FullName, FileShare.ReadWrite);
+                return stage;
             }
 
             public void Dispose()
             {
                 foreach (var handle in handles.Values) handle.Dispose();
+                foreach (var directory in stagingDirectories)
+                {
+                    try { directory.Delete(false); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
             }
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass,
+            IntPtr information, uint size);
+
+        internal static void RestoreRecycledCopy(string recycledPath, string originalPath)
+        {
+            string original = Path.GetFullPath(originalPath);
+            string parent = Path.GetDirectoryName(original) ?? throw new IOException("Missing original folder.");
+            string root = Path.GetPathRoot(original) ?? throw new IOException("Missing original volume.");
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(profile) || !IsDescendant(original, profile))
+                throw new IOException("In-app restore is available for files inside your Windows user profile.");
+            using var identity = WindowsIdentity.GetCurrent();
+            string bin = Path.Combine(root, "$Recycle.Bin", identity.User!.Value);
+            string source = Path.GetFullPath(recycledPath);
+            if (!PathComparer.Equals(Path.GetDirectoryName(source), bin) ||
+                !Path.GetFileName(source).StartsWith("$R", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The Recycle Bin entry is unavailable.");
+            if (!IsPlainPath(source, false))
+                throw new IOException("The Recycle Bin entry changed or is unavailable.");
+
+            using var pins = new PinnedDirectories();
+            pins.Pin(bin);
+            pins.Pin(parent, FileShare.ReadWrite);
+            using var input = OpenForDeleteCheck(source, 0x81, FileShare.Read, IntPtr.Zero,
+                FileMode.Open, 0x00200000, IntPtr.Zero);
+            if (input.IsInvalid) throw new IOException("The Recycle Bin item is busy.");
+            if (!IsPlainPath(source, false)) throw new IOException("The Recycle Bin entry changed.");
+            if (File.Exists(original) || Directory.Exists(original))
+                throw new IOException("The original location is occupied. The existing item was preserved.");
+            var staging = pins.CreateStagingDirectory(original);
+            string temporary = Path.Combine(staging.FullName, "restore.tmp");
+            try
+            {
+                File.Copy(source, temporary);
+                using var restored = pins.PinFile(temporary);
+                // Publish the complete file atomically with ReplaceIfExists disabled.
+                RenameOpenFile(restored, original);
+            }
+            finally
+            {
+                File.Delete(temporary);
+            }
+        }
+        private static void RenameOpenFile(SafeFileHandle file, string destination)
+        {
+            // FILE_RENAME_INFO: zero ReplaceIfExists and RootDirectory, followed by
+            // the byte length and the absolute UTF-16 destination.
+            byte[] name = System.Text.Encoding.Unicode.GetBytes(destination);
+            int lengthOffset = 2 * IntPtr.Size;
+            int nameOffset = lengthOffset + sizeof(int);
+            int size = nameOffset + name.Length + sizeof(char);
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.Copy(new byte[size], 0, buffer, size);
+                Marshal.WriteInt32(buffer, lengthOffset, name.Length);
+                Marshal.Copy(name, 0, buffer + nameOffset, name.Length);
+                if (!SetFileInformationByHandle(file, 3, buffer, (uint)size))
+                    throw new IOException($"Could not move the validated file ({Marshal.GetLastWin32Error()}).",
+                        new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
         }
 
         internal static string BuildShellPathList(IEnumerable<string> paths)
@@ -497,6 +656,9 @@ namespace SoftcurseVaultCleaner
                 throw new ArgumentException("Cleanup paths cannot contain null characters.", nameof(paths));
             return string.Join('\0', materialized) + '\0' + '\0';
         }
+
+        private static bool IsRecycleStagingName(string name) =>
+            name.StartsWith(".softcurse-recycle-", StringComparison.OrdinalIgnoreCase);
 
         internal static void CollectPlainEntries(string directory, List<string> files,
             List<string> directories, List<string> skipped, CancellationToken token)
@@ -517,6 +679,13 @@ namespace SoftcurseVaultCleaner
                     {
                         token.ThrowIfCancellationRequested();
                         EnsureDirectChild(current, entry);
+                        string name = Path.GetFileName(entry);
+                        if (IsRecycleStagingName(name)) continue;
+                        if (PathComparer.Equals(current, Path.TrimEndingDirectorySeparator(Path.GetTempPath())) &&
+                            (name.Equals("VBCSCompiler", StringComparison.OrdinalIgnoreCase) ||
+                             (name.StartsWith("is-", StringComparison.OrdinalIgnoreCase) &&
+                              name.EndsWith("-uninstall.tmp", StringComparison.OrdinalIgnoreCase))))
+                            continue;
                         try
                         {
                             var attributes = File.GetAttributes(entry);
@@ -588,36 +757,16 @@ namespace SoftcurseVaultCleaner
                     return true;
                 });
                 if (batch.Count == 0) continue;
-                bool confirmed = false;
-                try { confirmed = MovePathsToRecycleBinWithoutUi(batch, out bool aborted) == 0 && !aborted; }
-                catch (IOException)
+                var submitted = new List<string>(batch.Count);
+                int result = MovePathsToRecycleBinWithoutUi(batch, out bool aborted, skipped, submitted);
+                foreach (string file in submitted)
                 {
-                    // A busy file must not prevent eligible siblings from being recycled.
+                    if (result == 0 && !aborted)
+                        bytesFreed += sizes[file];
+                    else
+                        skipped.Add($"{Path.GetFileName(file)}: recycle outcome could not be confirmed");
                 }
 
-                foreach (string file in batch)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!File.Exists(file))
-                    {
-                        if (confirmed) bytesFreed += sizes[file];
-                        else skipped.Add($"{Path.GetFileName(file)}: recycle outcome could not be confirmed");
-                        continue;
-                    }
-
-                    try
-                    {
-                        bytesFreed += DeleteFileRecoverably(file);
-                    }
-                    catch (IOException ex)
-                    {
-                        skipped.Add($"{Path.GetFileName(file)}: {ex.Message}");
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        skipped.Add($"{Path.GetFileName(file)}: access was denied");
-                    }
-                }
             }
 
             if (files.Count > BatchSize) BatchProgress?.Invoke(files.Count, files.Count);

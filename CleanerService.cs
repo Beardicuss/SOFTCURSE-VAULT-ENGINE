@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -55,8 +54,11 @@ namespace SoftcurseVaultCleaner
 
         public long TotalSpaceFreed => _totalSpaceFreed;
 
+        private bool _hadSkippedItems;
+        private bool _hadDeferredItems;
+        private bool _hadFailures;
+
         public string CompletionStatus { get; private set; } = "";
-        internal Func<CancellationToken, Task> EmptyRecycleBinOverride { get; init; }
 
         public void RequestAbort()
         {
@@ -242,7 +244,8 @@ namespace SoftcurseVaultCleaner
         {
             _abortRequested = false;
             _totalSpaceFreed = 0;
-            CompletionStatus = "CLEANUP PROTOCOL COMPLETE";
+            _hadSkippedItems = _hadDeferredItems = _hadFailures = false;
+            CompletionStatus = GetCompletionStatus(false, false, false);
             _progressCallback = progressCallback;
             _statusCallback = statusCallback;
             _logCallback = logCallback;
@@ -288,6 +291,7 @@ namespace SoftcurseVaultCleaner
                 tasks.Add(("Validated filesystem cleanup", async () =>
                 {
                     int index = 0;
+                    int busyThumbnailCount = 0;
                     foreach (var target in _approvedPlan.Targets)
                     {
                         if (ShouldStop()) break;
@@ -307,17 +311,29 @@ namespace SoftcurseVaultCleaner
                         var item = result.Items.Single();
                         if (timer.ElapsedMilliseconds >= 500)
                             LogStatus($"TIMING: {target.DisplayName} took {timer.Elapsed.TotalSeconds:F2}s");
-                        if (!item.Succeeded || item.HadPartialFailure) CompletionStatus = "CLEANUP FINISHED WITH SKIPPED OR FAILED ITEMS";
+                        if (item.WasSkipped && target.Id.StartsWith("cache:thumbnail:", StringComparison.Ordinal) &&
+                            item.Message == SafeCleanupEngine.BusyFileMessage)
+                        {
+                            busyThumbnailCount++;
+                            continue;
+                        }
+                        _hadSkippedItems |= item.WasSkipped || item.HadPartialFailure;
+                        _hadFailures |= !item.Succeeded && !item.WasSkipped;
                         if (item.Succeeded)
                         {
                             Interlocked.Add(ref _totalSpaceFreed, item.BytesFreed);
                             if (item.HadPartialFailure)
-                                LogStatus($"PARTIAL: {item.Target.DisplayName} ({item.BytesFreed / (1024.0 * 1024.0):N1} MB moved) - {item.Message}");
-                            else
-                                LogStatus($"MOVED: {item.Target.DisplayName} ({item.BytesFreed / (1024.0 * 1024.0):N1} MB to Recycle Bin)");
+                                LogStatus($"PARTIAL: {item.Target.DisplayName} ({FormatMovedBytes(item.BytesFreed)} moved) - {item.Message}");
+                            else if (item.BytesFreed > 0)
+                                LogStatus($"MOVED: {item.Target.DisplayName} ({FormatMovedBytes(item.BytesFreed)} to Recycle Bin)");
                         }
                         else
                             LogStatus($"{(item.WasSkipped ? "SKIPPED" : "FAILED")}: {item.Target.DisplayName} - {item.Message}");
+                    }
+                    if (busyThumbnailCount > 0)
+                    {
+                        _hadSkippedItems = true;
+                        LogStatus($"SKIPPED: {busyThumbnailCount} thumbnail cache file(s) in use.");
                     }
                 }));
 
@@ -327,9 +343,8 @@ namespace SoftcurseVaultCleaner
             if (config.DeepScanMode)
                 tasks.Add(("Supported Windows Component Cleanup", RunDISMCleanupAsync));
 
-            // Empty last so files moved during this run are actually reclaimed.
             if (config.CleanRecycleBin)
-                tasks.Add(("Empty Recycle Bin", () => (EmptyRecycleBinOverride ?? CleanRecycleBinAsync)(token)));
+                LogStatus("RECYCLE BIN: Bulk empty skipped to preserve files available for restore.");
 
             // Execute tasks with evenly distributed progress (5% to 95%)
             int totalTasks = tasks.Count;
@@ -346,9 +361,10 @@ namespace SoftcurseVaultCleaner
 
             if (!ShouldStop())
             {
-                double freedMB = _totalSpaceFreed / (1024.0 * 1024.0);
+
+                CompletionStatus = GetCompletionStatus(_hadSkippedItems, _hadDeferredItems, _hadFailures);
                 LogStatus($"=== {CompletionStatus} ===");
-                LogStatus($"SYSTEM: {freedMB:N0} MB moved to Recycle Bin");
+                LogStatus($"SYSTEM: {FormatMovedBytes(_totalSpaceFreed)} moved to Recycle Bin");
                 UpdateStatus(CompletionStatus);
                 UpdateProgress(100);
             }
@@ -359,6 +375,18 @@ namespace SoftcurseVaultCleaner
             }
         }
 
+        private static string FormatMovedBytes(long bytes) =>
+            bytes < 1024 ? $"{bytes:N0} B" :
+            bytes < 1024 * 1024 ? $"{bytes / 1024.0:N1} KB" :
+            $"{bytes / (1024.0 * 1024.0):N1} MB";
+        internal static string GetCompletionStatus(bool skipped, bool deferred, bool failed)
+        {
+            if (failed) return "CLEANUP FINISHED WITH ERRORS";
+            if (skipped && deferred) return "CLEANUP FINISHED WITH SKIPPED AND DEFERRED ITEMS";
+            if (skipped) return "CLEANUP FINISHED WITH SKIPPED ITEMS";
+            if (deferred) return "CLEANUP FINISHED WITH DEFERRED ITEMS";
+            return "CLEANUP PROTOCOL COMPLETE";
+        }
         private async Task ExecuteTaskAsync(string taskName, Func<Task> task, int progress)
         {
             if (_abortRequested) return;
@@ -371,87 +399,19 @@ namespace SoftcurseVaultCleaner
                 await task();
                 LogStatus($"COMPLETED: {taskName}");
             }
+            catch (DeferredMaintenanceException ex)
+            {
+                _hadDeferredItems = true;
+                LogStatus($"DEFERRED: {taskName} - {ex.Message}");
+            }
             catch (Exception ex)
             {
-                CompletionStatus = "CLEANUP FINISHED WITH ERRORS";
+                _hadFailures = true;
                 LogStatus($"FAILED: {taskName} - {ex.Message}");
             }
         }
 
         // Cleanup methods
-        private async Task CleanRecycleBinAsync(CancellationToken cancellationToken)
-        {
-            var failures = new List<string>();
-            foreach (var drive in DriveInfo.GetDrives().Where(d =>
-                d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var before = QueryBin(drive.Name);
-                    LogStatus($"RECYCLE BIN {drive.Name} before: {before.Items} items, {before.Bytes} bytes");
-                    if (before.Items == 0 && before.Bytes == 0) continue;
-                    var error = await EmptyDriveBinAsync(drive.Name[0], cancellationToken);
-                    var after = QueryBin(drive.Name);
-                    LogStatus($"RECYCLE BIN {drive.Name} after: {after.Items} items, {after.Bytes} bytes. {error}");
-                    if (after.Items != 0 || after.Bytes != 0)
-                        failures.Add($"{drive.Name} still contains {after.Items} items. {error}");
-                }
-                catch (IOException ex) { failures.Add($"{drive.Name} {ex.Message}"); }
-            }
-            if (failures.Count > 0) throw new IOException(string.Join(" | ", failures));
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct BinInfo
-        {
-            public int Size;
-            public long Bytes;
-            public long Items;
-        }
-
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-        private static extern int SHQueryRecycleBinW(string root, ref BinInfo info);
-
-        private static BinInfo QueryBin(string root)
-        {
-            var info = new BinInfo { Size = Marshal.SizeOf<BinInfo>() };
-            int result = SHQueryRecycleBinW(root, ref info);
-            if (result < 0) throw new IOException($"Recycle Bin query failed (0x{result:X8}).");
-            return info;
-        }
-
-        private static async Task<string> EmptyDriveBinAsync(char letter, CancellationToken cancellationToken)
-        {
-            if (!char.IsAsciiLetter(letter)) throw new IOException("Invalid drive letter.");
-            string powerShell = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.System),
-                "WindowsPowerShell", "v1.0", "powershell.exe");
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = powerShell,
-                Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden " +
-                            "-Command \"try { Clear-RecycleBin -DriveLetter " + letter + " -Force -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\"",
-                UseShellExecute = false,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using Process process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("Could not start the hidden Recycle Bin cleanup process.");
-            var errorOutput = process.StandardError.ReadToEndAsync(cancellationToken);
-            try { await process.WaitForExitAsync(cancellationToken); }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited) process.Kill();
-                await process.WaitForExitAsync();
-                throw;
-            }
-            string detail = (await errorOutput).Trim();
-            return process.ExitCode == 0 ? string.Empty : $"Windows returned exit code {process.ExitCode}. {detail}";
-        }
-
         private void CleanTempFolders()
         {
             CleanDirectory(Path.GetTempPath(), "User TEMP");
@@ -524,9 +484,12 @@ namespace SoftcurseVaultCleaner
             }
         }
 
+        private sealed class DeferredMaintenanceException(string message) : Exception(message);
+
         private async Task RunDISMCleanupAsync()
         {
             PrivilegedMaintenanceResult result = await _privilegedMaintenance.RunComponentCleanupAsync();
+            if (result.Deferred) throw new DeferredMaintenanceException(result.Message);
             if (!result.Succeeded && !result.Cancelled)
                 throw new InvalidOperationException(result.Message);
             LogStatus(result.Message);
@@ -687,8 +650,8 @@ namespace SoftcurseVaultCleaner
             {
                 Interlocked.Add(ref _totalSpaceFreed, item.BytesFreed);
                 LogStatus(item.HadPartialFailure
-                    ? $"PARTIAL: {description} ({item.BytesFreed / (1024.0 * 1024.0):N1} MB moved) - {item.Message}"
-                    : $"CLEANED: {description} ({item.BytesFreed / (1024.0 * 1024.0):N1} MB moved to Recycle Bin)");
+                    ? $"PARTIAL: {description} ({FormatMovedBytes(item.BytesFreed)} moved) - {item.Message}"
+                    : $"CLEANED: {description} ({FormatMovedBytes(item.BytesFreed)} moved to Recycle Bin)");
             }
             else
             {

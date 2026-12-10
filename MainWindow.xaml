@@ -141,6 +141,10 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
                             </Trigger>
+                            <Trigger Property="IsChecked" Value="{x:Null}">
+                                <Setter TargetName="checkMark" Property="Text" Value="−"/>
+                                <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="checkMark" Property="Foreground" Value="#0088FF"/>
                             </Trigger>
@@ -453,6 +457,8 @@
                                     <Button x:Name="btnQuickScan" Content="QUICK SCAN" 
                                         Style="{StaticResource TechButton}" Command="{Binding QuickScanCommand}" Margin="0,5"
                                         ToolTip="Quick scan for temporary files"/>
+                                    <Button Content="Restore to original location" Style="{StaticResource TechButton}"
+                                        Command="{Binding RestoreOriginalCommand}" Margin="0,5"/>
                                     <Button x:Name="btnAbort" Content="ABORT MISSION" 
                                         Style="{StaticResource TechButton}" Command="{Binding AbortCleaningCommand}" Margin="0,5"
                                         ToolTip="Cancel current operation"/>
@@ -510,15 +516,17 @@
                                         <TextBlock Text=" CONFIGURATION" Foreground="#00FFFF" FontWeight="Bold" 
                                                    FontFamily="Consolas" FontSize="14" Margin="0,0,0,10"/>
 
+                                        <CheckBox Content="Select all cleanup options"
+                                                  Style="{StaticResource TechCheckBox}" Margin="0,5"
+                                                  IsChecked="{Binding AllCleanupOptions, Mode=TwoWay}"
+                                                  ToolTip="Includes Windows component cleanup. Queued files and folders are managed separately."/>
                                         <CheckBox x:Name="chkTempFiles" Content="Delete temporary files" 
                                                   Style="{StaticResource TechCheckBox}" Margin="0,5" 
                                                   IsChecked="{Binding CleanTempFiles}"/>
                                         <CheckBox x:Name="chkCache" Content="Clear application cache" 
                                                   Style="{StaticResource TechCheckBox}" Margin="0,5" 
                                                   IsChecked="{Binding CleanCache}"/>
-                                        <CheckBox x:Name="chkRecycleBin" Content="Empty recycle bin" 
-                                                  Style="{StaticResource TechCheckBox}" Margin="0,5" 
-                                                  IsChecked="{Binding CleanRecycleBin}"/>
+
 
                                         <TextBlock Text="Extended cleanup:" Foreground="#CCCCCC" 
                                                    FontFamily="Consolas" FontSize="11" Margin="0,15,0,5"/>
@@ -1335,7 +1343,7 @@
             </Expander>
             <Expander Header="Can I undo a cleanup?" Foreground="#ccc" FontFamily="Consolas" FontSize="11" Margin="0,2">
                 <TextBlock TextWrapping="Wrap" Foreground="#888" FontFamily="Consolas" FontSize="10" Margin="20,5,0,10"
-                    Text="Filesystem cleanup is currently forced through the Recycle Bin and can normally be restored there. Emptying the Recycle Bin and Windows commands or settings changes are not recoverable, so select those options only when you intend to run them."/>
+                    Text="Vault Cleaner keeps recycled files available through Restore to original location. Emptying the Recycle Bin in Windows permanently removes those copies."/>
             </Expander>
             <Expander Header="What is Windows component cleanup?" Foreground="#ccc" FontFamily="Consolas" FontSize="11" Margin="0,2">
                 <TextBlock TextWrapping="Wrap" Foreground="#888" FontFamily="Consolas" FontSize="10" Margin="20,5,0,10"
@@ -1448,8 +1456,7 @@
                               IsChecked="{Binding Settings.DefaultCleanTemp}"/>
                     <CheckBox Content="Clear application cache" Style="{StaticResource TechCheckBox}" Margin="0,4"
                               IsChecked="{Binding Settings.DefaultCleanCache}"/>
-                    <CheckBox Content="Empty recycle bin" Style="{StaticResource TechCheckBox}" Margin="0,4"
-                              IsChecked="{Binding Settings.DefaultCleanRecycleBin}"/>
+
                     <TextBlock Text="Additional targets" FontFamily="Consolas" FontSize="10" Foreground="#00FFFF" Margin="0,12,0,4"/>
                     <CheckBox Content="Developer tools cache" Style="{StaticResource TechCheckBox}" Margin="0,4"
                               IsChecked="{Binding Settings.DefaultCleanDevTools}"/>
@@ -1461,7 +1468,7 @@
                               IsChecked="{Binding Settings.DefaultCleanDNS}"/>
                     <CheckBox Content="Explorer privacy and Windows component cleanup" Style="{StaticResource TechCheckBox}" Margin="0,4"
                               IsChecked="{Binding Settings.DefaultCleanExtreme}"/>
-                    <TextBlock Text="Files are moved through the Recycle Bin by policy. Empty Recycle Bin and command-based operations are irreversible, so enable those defaults only when you want them to run immediately."
+                    <TextBlock Text="Cleanup keeps recycled files available for restore. Command-based operations can be irreversible."
                                TextWrapping="Wrap" FontFamily="Consolas" FontSize="10" Foreground="#FBBF24" Margin="0,12,0,0"/>
                 </StackPanel>
             </Border>

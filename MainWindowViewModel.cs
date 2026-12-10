@@ -103,11 +103,26 @@ namespace SoftcurseVaultCleaner
         private int _progress;
         private string _status;
 
+        public bool? AllCleanupOptions
+        {
+            get
+            {
+                bool[] options = { CleanTempFiles, CleanCache, CleanDevTools, CleanGaming, CleanSystemDumps,
+                    CleanDNS, CleanExtreme, DeepScanMode };
+                if (options.All(value => value)) return true;
+                return options.Any(value => value) ? null : false;
+            }
+            set
+            {
+                if (value is not bool selected) return;
+                CleanTempFiles = CleanCache = CleanDevTools = CleanGaming = CleanSystemDumps =
+                    CleanDNS = CleanExtreme = DeepScanMode = selected;
+            }
+        }
         // Checkbox properties for cleanup options
         private bool _cleanTempFiles = false;
         private bool _cleanCache = false;
         private bool _cleanLogs = false;
-        private bool _cleanRecycleBin = false;
         private bool _cleanPrefetch = false;
         private bool _deepScanMode = false;
         private bool _useRecycleBin = true;
@@ -168,6 +183,7 @@ namespace SoftcurseVaultCleaner
 
             StartCleaningCommand = new RelayCommand(StartCleaning, () => !IsCleaning);
             AbortCleaningCommand = new RelayCommand(AbortCleaning, () => IsCleaning);
+            RestoreOriginalCommand = new RelayCommand(RestoreOriginal, () => !IsCleaning);
             QuickScanCommand = new RelayCommand(QuickScan, () => !IsCleaning);
             RemoveFolderCommand = new RelayCommand(RemoveSelectedFolder, () => SelectedCustomFolder != null);
             CheckForUpdatesCommand = new RelayCommand(async () => await CheckForUpdatesAsync());
@@ -222,6 +238,7 @@ namespace SoftcurseVaultCleaner
                     OnPropertyChanged(nameof(IsCleaning));
                     ((RelayCommand)StartCleaningCommand).RaiseCanExecuteChanged();
                     ((RelayCommand)AbortCleaningCommand).RaiseCanExecuteChanged();
+                    ((RelayCommand)RestoreOriginalCommand).RaiseCanExecuteChanged();
                     ((RelayCommand)QuickScanCommand).RaiseCanExecuteChanged();
                 }
             }
@@ -272,11 +289,6 @@ namespace SoftcurseVaultCleaner
             set { if (_cleanLogs != value) { _cleanLogs = value; OnPropertyChanged(nameof(CleanLogs)); } }
         }
 
-        public bool CleanRecycleBin
-        {
-            get => _cleanRecycleBin;
-            set { if (_cleanRecycleBin != value) { _cleanRecycleBin = value; OnPropertyChanged(nameof(CleanRecycleBin)); } }
-        }
 
         public bool CleanPrefetch
         {
@@ -372,6 +384,94 @@ namespace SoftcurseVaultCleaner
 
         public ICommand StartCleaningCommand { get; }
         public ICommand AbortCleaningCommand { get; }
+        public ICommand RestoreOriginalCommand { get; }
+
+        private static void RestoreOriginal()
+        {
+            var window = new System.Windows.Window
+            {
+                Title = "Restore to original location",
+                Width = 760,
+                Height = 440,
+                WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner,
+                Owner = System.Windows.Application.Current.MainWindow
+            };
+            var entries = new List<(string Source, string Original)>();
+            var list = new System.Windows.Controls.ListBox { Margin = new System.Windows.Thickness(12) };
+            var restore = new System.Windows.Controls.Button
+            {
+                Content = "Restore selected file",
+                Margin = new System.Windows.Thickness(12),
+                IsEnabled = false
+            };
+            var layout = new System.Windows.Controls.DockPanel();
+            System.Windows.Controls.DockPanel.SetDock(restore, System.Windows.Controls.Dock.Bottom);
+            layout.Children.Add(restore);
+            layout.Children.Add(list);
+            window.Content = layout;
+            try
+            {
+                var shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType == null) throw new IOException("Windows Shell is unavailable.");
+                dynamic shell = Activator.CreateInstance(shellType);
+                dynamic bin = shell.NameSpace(10);
+                if (bin == null) throw new IOException("The Recycle Bin is unavailable.");
+                foreach (dynamic item in bin.Items())
+                {
+                    string folder = item.ExtendedProperty("System.Recycle.DeletedFrom") as string;
+                    string name = item.ExtendedProperty("System.FileName") as string;
+                    string source = item.Path as string;
+                    if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(name) || string.IsNullOrEmpty(source) ||
+                        !Path.IsPathFullyQualified(folder) || Path.GetFileName(name) != name ||
+                        name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        continue;
+                    string stageName = Path.GetFileName(folder);
+                    const string prefix = ".softcurse-recycle-";
+                    if (!stageName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                        !Guid.TryParseExact(stageName.Substring(prefix.Length), "N", out _))
+                        continue;
+                    string parent = Path.GetDirectoryName(folder);
+                    if (parent == null) continue;
+                    string original = Path.Combine(parent, name);
+                    string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    if (string.IsNullOrEmpty(profile) || !original.StartsWith(
+                        Path.TrimEndingDirectorySeparator(profile) + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                    entries.Add((source, original));
+                    list.Items.Add(original);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show(ex.Message, "Restore to original location");
+                return;
+            }
+            if (entries.Count == 0)
+            {
+                System.Windows.MessageBox.Show("No Vault Cleaner files from your Windows profile are available in the Recycle Bin.",
+                    "Restore to original location");
+                return;
+            }
+            list.SelectionChanged += (_, _) => restore.IsEnabled = list.SelectedIndex >= 0;
+            restore.Click += async (_, _) =>
+            {
+                if (list.SelectedIndex < 0) return;
+                var entry = entries[list.SelectedIndex];
+                list.IsEnabled = restore.IsEnabled = false;
+                try
+                {
+                    await Task.Run(() => SafeCleanupEngine.RestoreRecycledCopy(entry.Source, entry.Original));
+                    System.Windows.MessageBox.Show(window, "Restored a copy to " + entry.Original +
+                        "\nThe Recycle Bin copy remains available.", "File restored");
+                }
+                catch (Exception ex)
+                {
+                    System.Windows.MessageBox.Show(window, ex.Message, "Restore failed");
+                }
+                finally { list.IsEnabled = restore.IsEnabled = true; }
+            };
+            window.ShowDialog();
+        }
         public ICommand QuickScanCommand { get; }
         public ICommand RemoveFolderCommand { get; }
         public ICommand CheckForUpdatesCommand { get; }
@@ -439,7 +539,6 @@ namespace SoftcurseVaultCleaner
                 CleanTempFiles = CleanTempFiles,
                 CleanCache = CleanCache,
                 CleanLogs = CleanLogs,
-                CleanRecycleBin = CleanRecycleBin,
                 CleanPrefetch = CleanPrefetch,
                 DeepScanMode = DeepScanMode,
                 // Phase 1 safety invariant: filesystem deletion is recoverable only.
@@ -559,7 +658,7 @@ namespace SoftcurseVaultCleaner
 
             var allowedFiles = preview.Where(item => item.IsAllowed).ToList();
             var blockedFiles = preview.Where(item => !item.IsAllowed).ToList();
-            bool hasNonFilesystemOperation = config.CleanRecycleBin || config.CleanDNS || config.DeepScanMode;
+            bool hasNonFilesystemOperation = config.CleanDNS || config.DeepScanMode;
             if (!hasNonFilesystemOperation && allowedFiles.Count == 0)
             {
                 Status = blockedFiles.Count > 0
@@ -743,7 +842,6 @@ namespace SoftcurseVaultCleaner
             CleanTempFiles = Settings.DefaultCleanTemp;
             CleanCache = Settings.DefaultCleanCache;
             CleanLogs = false;
-            CleanRecycleBin = Settings.DefaultCleanRecycleBin;
             CleanPrefetch = false;
             UseRecycleBin = true;
             
@@ -757,7 +855,12 @@ namespace SoftcurseVaultCleaner
         public string AppVersion => UpdateService.GetCurrentVersion();
 
         public event PropertyChangedEventHandler PropertyChanged;
-        protected void OnPropertyChanged(string propertyName) =>
+        protected void OnPropertyChanged(string propertyName)
+        {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+            if (propertyName is nameof(CleanTempFiles) or nameof(CleanCache) or nameof(CleanDevTools) or
+                nameof(CleanGaming) or nameof(CleanSystemDumps) or nameof(CleanDNS) or nameof(CleanExtreme) or nameof(DeepScanMode))
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AllCleanupOptions)));
+        }
     }
 }

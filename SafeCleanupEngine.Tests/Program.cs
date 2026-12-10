@@ -31,6 +31,37 @@ if (args.Length > 0 && args[0] == "--benchmark-recycle")
     if (run.BytesFreed != (long)count * fileSize || run.FailedCount != 0 ||
         !batches.SequenceEqual(expectedBatches) || fixture.EnumerateFileSystemInfos().Any())
         throw new InvalidOperationException($"Benchmark incomplete. Inspect {fixture.FullName}");
+    if (OperatingSystem.IsWindows())
+    {
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+        dynamic bin = shell.NameSpace(10);
+        string restorePath = Path.Combine(fixture.FullName, "svc-benchmark-0.tmp");
+        string? recycled = null;
+        foreach (dynamic item in bin.Items())
+        {
+            string? folder = item.ExtendedProperty("System.Recycle.DeletedFrom") as string;
+            if (folder != null && Path.GetDirectoryName(folder) == fixture.FullName &&
+                (string?)item.ExtendedProperty("System.FileName") == Path.GetFileName(restorePath))
+            {
+                recycled = (string)item.Path;
+                break;
+            }
+        }
+        if (recycled == null) throw new IOException("Benchmark file missing from the Recycle Bin.");
+        File.WriteAllText(restorePath, "existing file");
+        try
+        {
+            SafeCleanupEngine.RestoreRecycledCopy(recycled, restorePath);
+            throw new InvalidOperationException("Restore accepted an occupied destination.");
+        }
+        catch (IOException) when (File.ReadAllText(restorePath) == "existing file") { }
+        File.Delete(restorePath);
+        SafeCleanupEngine.RestoreRecycledCopy(recycled, restorePath);
+        if (!File.ReadAllBytes(restorePath).SequenceEqual(payload))
+            throw new IOException("Restored content did not match.");
+        File.Delete(restorePath);
+        Console.WriteLine("Restore preserved an occupied destination and recovered the original bytes.");
+    }
     fixture.Delete(false);
     return 0;
 }
@@ -50,8 +81,12 @@ void Assert(bool condition, string testName, string? detail = null)
     Console.Error.WriteLine($"FAIL {testName}{(detail == null ? string.Empty : $": {detail}")}");
 }
 
+Assert(CleanerService.GetCompletionStatus(true, true, false) ==
+    "CLEANUP FINISHED WITH SKIPPED AND DEFERRED ITEMS", "banner reports skips and deferrals together");
+Assert(CleanerService.GetCompletionStatus(true, true, true) ==
+    "CLEANUP FINISHED WITH ERRORS", "banner reports a failure alongside skips and deferrals");
 var pendingServicing = PrivilegedMaintenanceService.DescribeExitCode(-2146498554);
-Assert(!pendingServicing.Succeeded && pendingServicing.Message.Contains("pending servicing operations"),
+Assert(pendingServicing.Deferred && !pendingServicing.Succeeded && pendingServicing.Message.Contains("pending servicing operations"),
     "explains the pending DISM operation reported by Windows");
 string runFixture = @"Software\SoftcurseStartupTest-" + Guid.NewGuid().ToString("N");
 try
@@ -76,18 +111,34 @@ try
 }
 finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(runFixture, false); }
 
-var failedBin = new CleanerService
-{
-    EmptyRecycleBinOverride = _ => Task.FromException(new IOException("exit code 1"))
-};
+var legacyBin = new CleanerService();
 var binLog = new List<string>();
-await failedBin.ExecuteCleanupAsync(_ => { }, _ => { }, binLog.Add,
+await legacyBin.ExecuteCleanupAsync(_ => { }, _ => { }, binLog.Add,
     new CleanupConfig { CleanRecycleBin = true }, CleanupPlan.Create("test", Array.Empty<CleanupTarget>()));
-Assert(failedBin.CompletionStatus == "CLEANUP FINISHED WITH ERRORS" &&
-    binLog.Any(line => line.Contains("exit code 1")) &&
-    !binLog.Any(line => line.Contains("COMPLETED: Empty Recycle Bin")),
-    "failed bin operation propagates to final cleanup status");
-
+Assert(binLog.Any(line => line.Contains("Bulk empty skipped")) &&
+    !binLog.Any(line => line.Contains("EXECUTING: Empty Recycle Bin")),
+    "legacy empty-bin setting preserves restorable files");
+var busyFixture = Directory.CreateTempSubdirectory("vault-thumbnail-test-");
+try
+{
+    var paths = new[] { Path.Combine(busyFixture.FullName, "one.db"), Path.Combine(busyFixture.FullName, "two.db") };
+    File.WriteAllText(paths[0], "first");
+    File.WriteAllText(paths[1], "second");
+    using var first = File.Open(paths[0], FileMode.Open, FileAccess.Read, FileShare.Read);
+    using var second = File.Open(paths[1], FileMode.Open, FileAccess.Read, FileShare.Read);
+    var thumbnailLog = new List<string>();
+    await new CleanerService().ExecuteCleanupAsync(_ => { }, _ => { }, thumbnailLog.Add, new CleanupConfig(),
+        CleanupPlan.Create("busy-thumbnails", paths.Select(path => new CleanupTarget("cache:thumbnail:" + path,
+            "Thumbnail cache", path, "test", CleanupTargetType.File, CleanupTargetOrigin.BuiltIn))));
+    Assert(thumbnailLog.Count(line => line.Contains("SKIPPED: 2 thumbnail cache file(s) in use.")) == 1 &&
+        !thumbnailLog.Any(line => line.Contains("FAILED: Thumbnail cache")),
+        "groups busy thumbnail files into a single skipped message");
+}
+finally
+{
+    foreach (var file in busyFixture.EnumerateFiles()) file.Delete();
+    busyFixture.Delete();
+}
 CleanupTarget DirectoryTarget(string id, string path, CleanupTargetOrigin origin) =>
     new(id, id, path, "Safety policy test", CleanupTargetType.DirectoryContents, origin);
 
@@ -143,6 +194,36 @@ Assert(!engine.Preview(DirectoryTarget("empty", "  ", CleanupTargetOrigin.UserSe
 
 string fixtureRoot = Path.Combine(temp, "softcurse-safety-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(fixtureRoot);
+string stagingSource = Path.Combine(fixtureRoot, "stage-source.tmp");
+File.WriteAllText(stagingSource, "validated data");
+using (var pins = new SafeCleanupEngine.PinnedDirectories())
+{
+    using var pinnedFile = pins.PinFile(stagingSource);
+    try
+    {
+        File.Move(stagingSource, stagingSource + ".moved");
+        Assert(false, "opened cleanup file rejects competing rename");
+    }
+    catch (IOException) { Assert(true, "opened cleanup file rejects competing rename"); }
+
+    string staged = pins.StageFile(pinnedFile, stagingSource);
+    pinnedFile.Dispose();
+    File.WriteAllText(stagingSource, "replacement data");
+    Assert(File.ReadAllText(staged) == "validated data" &&
+        File.ReadAllText(stagingSource) == "replacement data",
+        "staging keeps the validated file separate from a replacement at the original path");
+    try
+    {
+        pins.RestoreStagedFile(staged, stagingSource);
+        Assert(false, "rollback refuses to overwrite a replacement");
+    }
+    catch (IOException) { Assert(File.ReadAllText(stagingSource) == "replacement data",
+        "rollback refuses to overwrite a replacement"); }
+    File.Delete(stagingSource);
+    pins.RestoreStagedFile(staged, stagingSource);
+    Assert(File.ReadAllText(stagingSource) == "validated data", "rollback restores with directory pins held");
+}
+File.Delete(stagingSource);
 var pinPath = Directory.CreateDirectory(Path.Combine(fixtureRoot, "pin-parent")).FullName;
 using (var pins = new SafeCleanupEngine.PinnedDirectories())
 {
