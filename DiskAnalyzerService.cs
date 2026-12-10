@@ -257,6 +257,9 @@ namespace SoftcurseVaultCleaner
                             string.Equals(keeper.FilePath, row.FilePath, StringComparison.OrdinalIgnoreCase) ||
                             !SafeCleanupEngine.IsPlainPath(keeper.FilePath, false))
                             throw new IOException("Missing or unsafe original.");
+                        using var pinned = new SafeCleanupEngine.PinnedDirectories();
+                        pinned.Pin(Path.GetDirectoryName(keeper.FilePath) ?? throw new IOException("Missing original parent."));
+                        pinned.Pin(Path.GetDirectoryName(row.FilePath) ?? throw new IOException("Missing duplicate parent."));
                         using var retained = File.Open(keeper.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                         if (!SafeCleanupEngine.IsPlainPath(row.FilePath, false))
                             throw new IOException("Missing or unsafe duplicate.");

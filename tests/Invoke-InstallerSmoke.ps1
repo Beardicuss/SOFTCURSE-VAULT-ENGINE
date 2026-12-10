@@ -81,13 +81,25 @@ if ($registration.Count -ne 1) { throw "Expected one registered install, found $
 $registration = $registration[0]
 $uninstaller = $registration.UninstallString.Trim('"')
 if ((Split-Path $uninstaller) -ne $destination) { throw 'Unexpected registered uninstall location' }
+# Custom installation directories may already contain unrelated user files.
+$sentinels = @{}
+foreach ($folder in 'logs','cache','temp') {
+    $parent = New-Item -Path (Join-Path $destination $folder) -ItemType Directory -Force
+    $sentinel = Join-Path $parent.FullName 'user-owned.txt'
+    [IO.File]::WriteAllText($sentinel, [guid]::NewGuid().ToString())
+    $sentinels[$sentinel] = (Get-FileHash -LiteralPath $sentinel).Hash
+}
 $log = Join-Path $env:RUNNER_TEMP 'vault-uninstall.log'
 $uninstall = Start-Process $uninstaller -ArgumentList "$silent /LOG=`"$log`"" -Wait -PassThru
 if (Test-Path $log) { Get-Content $log -Tail 15 }
 if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed with code $($uninstall.ExitCode)" }
 if (Test-Path -LiteralPath $registration.PSPath) { throw 'Uninstall registration remained' }
+foreach ($sentinel in $sentinels.Keys) {
+    if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinels[$sentinel]) { throw "User file damaged: $sentinel" }
+}
 if (Test-Path -LiteralPath $destination) {
     foreach ($file in Get-ChildItem -LiteralPath $destination -File -Force -Recurse) {
+        if ($sentinels.ContainsKey($file.FullName)) { continue }
         Write-Host "Residual file $($file.Name) ($($file.Length) bytes)"
         if ($file.Name -notmatch '^(unins[0-9]{3}\.(exe|dat)|is-[A-Z0-9]+\.tmp)$' -or
             $interruptedFiles[$file.FullName] -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {

@@ -143,6 +143,36 @@ Assert(!engine.Preview(DirectoryTarget("empty", "  ", CleanupTargetOrigin.UserSe
 
 string fixtureRoot = Path.Combine(temp, "softcurse-safety-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(fixtureRoot);
+var pinPath = Directory.CreateDirectory(Path.Combine(fixtureRoot, "pin-parent")).FullName;
+using (var pins = new SafeCleanupEngine.PinnedDirectories())
+{
+    pins.Pin(pinPath);
+    try { Directory.Move(pinPath, pinPath + "-moved"); Assert(false, "pinned cleanup parent cannot move"); }
+    catch (IOException) { Assert(Directory.Exists(pinPath), "pinned cleanup parent retains identity"); }
+}
+Directory.Move(pinPath, pinPath + "-released");
+Assert(Directory.Exists(pinPath + "-released"), "cleanup releases parent pins");
+
+string catalogLocal = Path.Combine(fixtureRoot, "catalog-local");
+string catalogRoaming = Path.Combine(fixtureRoot, "catalog-roaming");
+string catalogProfile = Path.Combine(fixtureRoot, "catalog-profile");
+var cachePaths = new List<string> { Path.Combine(catalogLocal, "npm-cache", "_cacache"),
+    Path.Combine(catalogLocal, "Electronic Arts", "EA Desktop", "CEF", "Cache") };
+foreach (string profileName in new[] { "Default", "Profile 1" })
+    foreach (string cacheName in new[] { "Cache", "Code Cache", "GPUCache", "GrShaderCache", "ShaderCache" })
+        cachePaths.Add(Path.Combine(catalogLocal, "Vivaldi", "User Data", profileName, cacheName));
+foreach (var path in cachePaths) Directory.CreateDirectory(path);
+var protectedPaths = new[] { Path.Combine(catalogLocal, "Vivaldi", "User Data", "Default", "Login Data"),
+    Path.Combine(catalogLocal, "npm-cache", "projects", "package.json"),
+    Path.Combine(catalogLocal, "Electronic Arts", "EA Desktop", "Saved Games", "slot.dat"),
+    Path.Combine(catalogProfile, "models", "model.bin") };
+foreach (var path in protectedPaths) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, "keep"); }
+var fixturePlan = new CleanerService().CreateCleanupPlan(new CleanupConfig { CleanCache = true, CleanDevTools = true, CleanGaming = true },
+    catalogLocal, catalogRoaming, catalogProfile);
+Assert(cachePaths.All(path => fixturePlan.Targets.Any(t => t.Path == path)), "discovers every added Vivaldi, npm and EA cache");
+Assert(protectedPaths.All(path => fixturePlan.Targets.All(t => t.Path != path &&
+    !SafeCleanupEngine.IsPathDescendant(path, t.Path))), "catalog preserves credentials, projects, saves and models");
+Assert(binLog.Any(line => line.StartsWith("DISK ") && line.Contains("observed change")), "failed cleanup still reports observed volume change");
 string lockedFixture = Path.Combine(fixtureRoot, "locked.tmp");
 using (File.Open(lockedFixture, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
     Assert(SafeCleanupEngine.IsLockedAgainstDeletion(lockedFixture), "recognizes a file that denies delete sharing");

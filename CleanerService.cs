@@ -64,12 +64,14 @@ namespace SoftcurseVaultCleaner
         }
 
         public CleanupPlan CreateCleanupPlan(CleanupConfig config)
+            => CreateCleanupPlan(config, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+        internal CleanupPlan CreateCleanupPlan(CleanupConfig config, string local, string roaming, string profile)
         {
             ArgumentNullException.ThrowIfNull(config);
             var targets = new List<CleanupTarget>();
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             void AddDirectory(string id, string name, string path, string reason, string category,
                 CleanupRisk risk = CleanupRisk.Moderate,
@@ -246,7 +248,31 @@ namespace SoftcurseVaultCleaner
             _logCallback = logCallback;
             _approvedPlan = approvedPlan ?? throw new ArgumentNullException(nameof(approvedPlan));
 
-            await Task.Run(async () => await ExecuteCleanupProtocol(config, token), token);
+            var before = SnapshotFreeSpace();
+            try { await Task.Run(async () => await ExecuteCleanupProtocol(config, token), token); }
+            finally
+            {
+                var after = SnapshotFreeSpace();
+                foreach (var drive in before)
+                    LogStatus(after.TryGetValue(drive.Key, out long bytes)
+                        ? $"DISK {drive.Key} free: {drive.Value:N0} → {bytes:N0} bytes (observed change {bytes - drive.Value:+#,0;-#,0;0} bytes)"
+                        : $"DISK {drive.Key}: unavailable after cleanup");
+            }
+        }
+
+        private static Dictionary<string, long> SnapshotFreeSpace()
+        {
+            var snapshot = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (drive.DriveType is DriveType.Fixed or DriveType.Removable && drive.IsReady)
+                        snapshot[drive.Name] = drive.AvailableFreeSpace;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return snapshot;
         }
 
         private async Task ExecuteCleanupProtocol(CleanupConfig config, CancellationToken token = default)
@@ -281,6 +307,7 @@ namespace SoftcurseVaultCleaner
                         var item = result.Items.Single();
                         if (timer.ElapsedMilliseconds >= 500)
                             LogStatus($"TIMING: {target.DisplayName} took {timer.Elapsed.TotalSeconds:F2}s");
+                        if (!item.Succeeded || item.HadPartialFailure) CompletionStatus = "CLEANUP FINISHED WITH SKIPPED OR FAILED ITEMS";
                         if (item.Succeeded)
                         {
                             Interlocked.Add(ref _totalSpaceFreed, item.BytesFreed);

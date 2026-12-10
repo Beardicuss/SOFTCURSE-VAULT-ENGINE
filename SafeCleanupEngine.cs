@@ -372,10 +372,9 @@ namespace SoftcurseVaultCleaner
         {
             const int SharingViolation = 0x20;
             const int LockViolation = 0x21;
-            if (!File.Exists(path)) return;
             if (!IsPlainPath(path, false)) throw new IOException("File path changed or became inaccessible.");
             int result = MovePathsToRecycleBinWithoutUi(new[] { path }, out bool aborted);
-            if ((result == 0 && !aborted) || !File.Exists(path)) return;
+            if (result == 0 && !aborted) return;
 
             if (result is SharingViolation or LockViolation)
                 throw new IOException("The item is in use by another process and was left untouched.");
@@ -423,6 +422,13 @@ namespace SoftcurseVaultCleaner
             IReadOnlyList<string> paths,
             out bool aborted)
         {
+            using var parents = new PinnedDirectories();
+            foreach (string path in paths)
+            {
+                parents.PinFile(path);
+                if (!IsPlainPath(path, false) || !Filter.Allows(path, true))
+                    throw new IOException("Cleanup path changed before recycling.");
+            }
             var operation = new ShFileOpStruct
             {
                 Function = FoDelete,
@@ -435,6 +441,49 @@ namespace SoftcurseVaultCleaner
             int result = SHFileOperation(ref operation);
             aborted = operation.AnyOperationsAborted;
             return result;
+        }
+
+        // Pin from the volume root down. Deny delete/write sharing so an ancestor
+        // cannot be renamed or retargeted while Shell resolves a queued filename.
+        internal sealed class PinnedDirectories : IDisposable
+        {
+            private readonly Dictionary<string, Microsoft.Win32.SafeHandles.SafeFileHandle> handles = new(PathComparer);
+
+            internal void Pin(string directory)
+            {
+                if (handles.ContainsKey(directory)) return;
+                string? parent = Path.GetDirectoryName(directory);
+                if (parent != null) Pin(parent);
+                var handle = OpenForDeleteCheck(directory, 0x81, FileShare.Read, IntPtr.Zero,
+                    FileMode.Open, 0x02000000 | 0x00200000, IntPtr.Zero);
+                if (handle.IsInvalid)
+                {
+                    handle.Dispose();
+                    throw new IOException("Directory is busy or cannot be pinned for cleanup.");
+                }
+                handles.Add(directory, handle);
+                EnsureNotReparsePoint(directory);
+            }
+
+            internal void PinFile(string path)
+            {
+                Pin(Path.GetDirectoryName(path) ?? throw new IOException("Missing parent directory."));
+                // Shell requires delete sharing. Deny writers and open the link itself.
+                var handle = OpenForDeleteCheck(path, 0x80 | 1, FileShare.Read | FileShare.Delete,
+                    IntPtr.Zero, FileMode.Open, 0x00200000, IntPtr.Zero);
+                if (handle.IsInvalid)
+                {
+                    handle.Dispose();
+                    throw new IOException("File changed or is busy.");
+                }
+                handles.Add(path, handle);
+                EnsureNotReparsePoint(path);
+            }
+
+            public void Dispose()
+            {
+                foreach (var handle in handles.Values) handle.Dispose();
+            }
         }
 
         internal static string BuildShellPathList(IEnumerable<string> paths)
@@ -539,14 +588,20 @@ namespace SoftcurseVaultCleaner
                     return true;
                 });
                 if (batch.Count == 0) continue;
-                _ = MovePathsToRecycleBinWithoutUi(batch, out _);
+                bool confirmed = false;
+                try { confirmed = MovePathsToRecycleBinWithoutUi(batch, out bool aborted) == 0 && !aborted; }
+                catch (IOException)
+                {
+                    // A busy file must not prevent eligible siblings from being recycled.
+                }
 
                 foreach (string file in batch)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!File.Exists(file))
                     {
-                        bytesFreed += sizes[file];
+                        if (confirmed) bytesFreed += sizes[file];
+                        else skipped.Add($"{Path.GetFileName(file)}: recycle outcome could not be confirmed");
                         continue;
                     }
 
@@ -566,26 +621,7 @@ namespace SoftcurseVaultCleaner
             }
 
             if (files.Count > BatchSize) BatchProgress?.Invoke(files.Count, files.Count);
-            foreach (string childDirectory in directories
-                .OrderByDescending(path => path.Count(character => character == Path.DirectorySeparatorChar)))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!Directory.Exists(childDirectory)) continue;
-                try
-                {
-                    // Never submit a directory to Shell: new contents could arrive after inspection.
-                    if (IsPlainPath(childDirectory, true) && !Directory.EnumerateFileSystemEntries(childDirectory).Any())
-                        Directory.Delete(childDirectory, recursive: false);
-                }
-                catch (IOException)
-                {
-                    // A busy or concurrently recreated directory is intentionally retained.
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    // An inaccessible empty directory is intentionally retained.
-                }
-            }
+            // Keep directory containers. Only validated files belong in a recycle operation.
 
             if (skipped.Count > 0)
                 throw new PartialCleanupException(bytesFreed, skipped.Count,
